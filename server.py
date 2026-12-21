@@ -49,7 +49,7 @@ KOREAN_CHOSUNG = [
     "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
 ]
 GAMES = [
-    {"key": "clicker", "icon": "⚡", "name": "광클 배틀", "tag": "스피드", "desc": "10~15초 동안 가장 빠르게 연타 배틀!", "color": "#facc15"},
+    {"key": "clicker", "icon": "⚡", "name": "터치터치", "tag": "스피드", "desc": "10초·30초 또는 원하는 시간 동안 가장 빠르게 연타 배틀!", "color": "#facc15"},
     {"key": "ox", "icon": "⭕❌", "name": "OX 퀴즈", "tag": "퀴즈", "desc": "호스트가 출제한 문제를 O/X로 맞히고 빠른 정답 보너스까지!", "color": "#38bdf8"},
     {"key": "chosung", "icon": "🔤", "name": "초성 퀴즈", "tag": "퀴즈", "desc": "초성과 힌트를 보고 선착순으로 정답을 입력!", "color": "#fb923c"},
     {"key": "lucky", "icon": "🎲", "name": "럭키 드로우", "tag": "추첨", "desc": "접속자 중 룰렛으로 당첨자를 뽑고 +200점!", "color": "#c084fc"},
@@ -1319,10 +1319,10 @@ class Hub:
 
         if game == "clicker":
             try:
-                duration = int(cfg.get("duration", 12))
+                duration = int(cfg.get("duration", 10))
             except Exception:
-                duration = 12
-            duration = int(clamp(duration, 10, 15))
+                duration = 10
+            duration = int(clamp(duration, 5, 180))
             r = {
                 "key": "clicker", "duration": duration, "started_at": now,
                 "ends_at": now + duration * 1000, "counts": {cid: 0 for cid in active_ids},
@@ -1592,7 +1592,7 @@ class Hub:
         for i, cid in enumerate(order[: self.config["winner_count"]]):
             entries.append({"client_id": cid, "points": POINTS_3[i], "count": counts[cid]})
         self.award(r, entries)
-        self.begin_finish(r, "⚡ 광클 배틀 종료! 손가락이 가장 빠른 참가자를 확인하세요!")
+        self.begin_finish(r, "⚡ 터치터치 종료! 손가락이 가장 빠른 참가자를 확인하세요!")
         asyncio.create_task(self.emit_sfx("win"))
 
     # ================================================================== GAME: OX

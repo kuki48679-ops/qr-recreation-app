@@ -16,7 +16,7 @@
 
   const DRAFT_KEY = "qrrec_remote_draft_v1";
   let draft = {
-    clicker: { duration: 12 },
+    clicker: { duration: 10 },
     ox: { question: "", answer: "O" },
     chosung: { chosung: "", hint: "", answer: "" },
     balloon: { duration: 30 },
@@ -46,7 +46,13 @@
     rmModeToggle: $("rmModeToggle"), rmModeNow: $("rmModeNow"), rmShowQrNow: $("rmShowQrNow"),
     rmTDemo: $("rmTDemo"), rmResetWinners: $("rmResetWinners"), rmResetScores: $("rmResetScores"),
     rmLeaderboard: $("rmLeaderboard"), rmLbMeta: $("rmLbMeta"), rmRevealBtn: null,
+    rmLiveSection: $("rmLiveSection"), rmLiveBadge: $("rmLiveBadge"), rmLiveIcon: $("rmLiveIcon"),
+    rmLiveGame: $("rmLiveGame"), rmLiveTimer: $("rmLiveTimer"), rmLiveBarFill: $("rmLiveBarFill"),
+    rmLiveNote: $("rmLiveNote"), rmLiveChips: $("rmLiveChips"), rmLiveExtra: $("rmLiveExtra"),
+    rmRoundMeta: $("rmRoundMeta"), rmRoundResults: $("rmRoundResults"), rmRoundSummary: $("rmRoundSummary"),
   };
+  const liveCache = { chips: "__", extra: "__", rows: "__", summary: "__" };
+  const liveLast = { phase: "", badge: "", timer: "", note: "", ratio: -1 };
 
   function serverNow() { return Date.now() + serverOffset; }
 
@@ -244,6 +250,7 @@
     updateRevealButton();
     updateLeaderboard();
     updateNowAndButtons();
+    updateLivePanel();
   }
 
   function updateNowAndButtons() {
@@ -345,15 +352,528 @@
       }).join("") || `<div class="empty-note">참가자가 없어요.</div>`;
       return;
     }
-    els.rmLbMeta.textContent = "개인전 · TOP 5";
+    els.rmLbMeta.textContent = "개인전 · 1~5등";
     const entries = lb.entries.slice(0, 5);
     els.rmLeaderboard.innerHTML = entries.length ? entries.map(function (e) {
-      return `<div class="rlb-row ${e.rank === 1 ? "top1" : ""}">
+      return `<div class="rlb-row ${e.rank <= 3 ? "top" + e.rank : ""}">
         <span class="rlb-rank">${e.rank}</span>
         <span class="rlb-name">${e.demo ? "🤖 " : ""}${escapeHtml(e.name)}${state.mode === "team" ? ` <span class="muted small">${teamName(e.team)}</span>` : ""}</span>
         <span class="rlb-score">${e.score}점</span>
       </div>`;
     }).join("") : `<div class="empty-note">아직 참가자가 없어요.<br>🤖 시연 참가자를 켜면 바로 테스트할 수 있어요!</div>`;
+  }
+
+  // ------------------------------------------------------------------ live progress & round results (1~5등)
+  function playerMap(st) {
+    const m = {};
+    (st.players || []).forEach(function (p) { m[p.id] = p; });
+    return m;
+  }
+
+  function winnerMapOf(r) {
+    const map = {};
+    ((r && r.winners) || []).forEach(function (w, i) {
+      map[w.clientId] = { order: i + 1, points: Number(w.points) || 0, data: w };
+    });
+    return map;
+  }
+
+  function entriesOf(obj) {
+    const out = [];
+    if (!obj) return out;
+    Object.keys(obj).forEach(function (k) { out.push({ id: k, v: obj[k] }); });
+    return out;
+  }
+
+  function mkRow(cid, pm, metric, opts) {
+    opts = opts || {};
+    const p = pm[cid];
+    return {
+      clientId: cid,
+      name: opts.name || (p ? p.name : "참가자"),
+      team: opts.team || (p ? p.team : null),
+      demo: p ? !!p.demo : false,
+      metric: metric || "",
+      bar: opts.bar == null ? null : Math.max(0, Math.min(100, opts.bar)),
+      points: opts.points || 0,
+      winner: !!opts.winner,
+    };
+  }
+
+  function liveForGame(key, st, r, pm, now, isPlaying, isEnded) {
+    const out = { chips: [], extraHtml: "", rows: [], boardNote: "", note: "", summary: r.summary || "" };
+    const wm = winnerMapOf(r);
+
+    if (key === "clicker") {
+      const list = r.rows || [];
+      const total = list.reduce(function (a, x) { return a + (x.count || 0); }, 0);
+      const max = list.length ? (list[0].count || 0) : 0;
+      out.chips = [
+        { l: "최고 클릭", v: max + "회", tone: "yellow" },
+        { l: "총 클릭", v: total + "회" },
+        { l: "참가", v: list.length + "명" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.clientId];
+        return mkRow(x.clientId, pm, x.count + "회", {
+          name: x.name, team: x.team, bar: max ? (x.count / max) * 100 : 0,
+          winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = isPlaying ? "아직 클릭 기록이 없어요!" : "이번 라운드에는 기록된 참가자가 없어요.";
+      return out;
+    }
+
+    if (key === "ox") {
+      const counts = r.counts || { O: 0, X: 0 };
+      const answered = r.answeredCount || 0;
+      const correctN = Object.keys(r.answers || {}).filter(function (cid) { return r.answers[cid] && r.answers[cid].correct === true; }).length;
+      out.chips = [
+        { l: "응답", v: answered + "명" },
+        { l: "⭕ O", v: (counts.O || 0) + "명", tone: "cyan" },
+        { l: "❌ X", v: (counts.X || 0) + "명", tone: "pink" },
+      ];
+      if (r.revealed || isEnded) {
+        out.chips.push({ l: "정답", v: r.answer === "X" ? "❌ X" : "⭕ O", tone: "yellow" });
+        out.chips.push({ l: "정답자", v: correctN + "명", tone: "yellow" });
+      }
+      const o = counts.O || 0, x = counts.X || 0, sum = o + x;
+      if (sum > 0) {
+        out.extraHtml = `<div class="rl-split">
+          <div class="rl-split-bar"><span style="width:${Math.round(o / sum * 100)}%"></span></div>
+          <div class="rl-split-cap"><span>⭕ O ${o}표</span><span>❌ X ${x}표</span></div>
+        </div>`;
+      }
+      if (r.revealed || isEnded) {
+        out.rows = (r.winners || []).slice(0, 5).map(function (w) {
+          return mkRow(w.clientId, pm, (w.choice === "X" ? "❌" : "⭕") + " 정답", {
+            name: w.name, team: w.team, winner: true, points: w.points,
+          });
+        });
+        if (!out.rows.length) out.boardNote = "정답 보너스 당첨자가 없어요.";
+      } else {
+        out.boardNote = "⏳ 정답을 공개하면 빠른 정답 1~3등이 여기에 표시됩니다.";
+      }
+      return out;
+    }
+
+    if (key === "chosung") {
+      const subs = r.submissions || {};
+      const list = Object.keys(subs).filter(function (cid) { return !!pm[cid]; }).map(function (cid) {
+        const s = subs[cid] || {};
+        return { cid: cid, text: s.text || "", correct: !!s.correct, at: Number(s.at) || 0 };
+      }).sort(function (a, b) { return a.at - b.at; });
+      const correctList = list.filter(function (x) { return x.correct; });
+      out.chips = [
+        { l: "제출", v: (r.submittedCount || 0) + "명" },
+        { l: "정답", v: (r.correctCount || correctList.length) + "명", tone: "cyan" },
+      ];
+      if (r.answer) out.chips.push({ l: "정답", v: (r.revealed || isEnded) ? r.answer : "비공개", tone: "yellow" });
+      out.rows = correctList.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        const p = pm[x.cid];
+        const t = r.startedAt ? Math.max(0, (x.at - r.startedAt) / 1000) : 0;
+        return mkRow(x.cid, pm, `"${x.text}" · ${t.toFixed(1)}초`, {
+          name: p ? p.name : "참가자", team: p ? p.team : null, winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) {
+        out.boardNote = isEnded ? "정답자가 없어요." : ((r.submittedCount || 0) > 0 ? `아직 정답자가 없어요 · 제출 ${r.submittedCount}명` : "아직 제출한 참가자가 없어요.");
+      }
+      return out;
+    }
+
+    if (key === "lucky") {
+      const revealed = r.winners || [];
+      const total = r.totalWinners || 0;
+      out.chips = [
+        { l: "공 배출", v: revealed.length + "/" + total + "공", tone: "yellow" },
+        { l: "후보", v: (r.candidates || []).length + "명" },
+      ];
+      let nextTxt = "";
+      if (isPlaying && r.startedAt && r.revealTimes && revealed.length < total) {
+        const el = now - r.startedAt;
+        const next = r.revealTimes.find(function (t) { return el < t; });
+        if (next != null) nextTxt = "다음 공까지 " + Math.max(0, (next - el) / 1000).toFixed(1) + "초";
+      }
+      if (isPlaying) out.note = nextTxt ? `🎱 로또 추첨 중 · ${nextTxt}` : `🎱 로또 추첨 중 · ${revealed.length}/${total} 공 배출`;
+      out.extraHtml = revealed.length ? `<div class="rl-lotto-list">${revealed.map(function (w) {
+        return `<span class="rl-lotto-item">${Q.lottoBallHtml(w.drawNumber != null ? w.drawNumber : "?", "sm")}<b>${escapeHtml(w.name)}</b><span class="rl-lotto-pts">+${w.points || 200}점</span></span>`;
+      }).join("")}</div>` : "";
+      out.rows = revealed.slice(0, 5).map(function (w) {
+        return mkRow(w.clientId, pm, "#" + (w.drawNumber != null ? w.drawNumber : "?") + "번 공", {
+          name: w.name, team: w.team, winner: true, points: w.points || 200,
+        });
+      });
+      if (!out.rows.length) out.boardNote = isPlaying ? "🎱 두구두구… 곧 첫 번째 당첨 공이 나옵니다!" : "라운드를 시작하면 당첨 공이 여기에 표시됩니다.";
+      return out;
+    }
+
+    if (key === "balloon") {
+      const pumps = r.pumps || {};
+      const pumpList = entriesOf(pumps).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        const p = pm[e.id];
+        return { cid: e.id, name: p.name, team: p.team, count: Number(e.v) || 0 };
+      }).sort(function (a, b) { return b.count - a.count; });
+      const totalPumps = pumpList.reduce(function (a, x) { return a + x.count; }, 0);
+      const maxPump = pumpList.length ? pumpList[0].count : 0;
+      if (r.teamMode) {
+        const pa = Math.round(((r.pressure || {}).A) || 0), pb = Math.round(((r.pressure || {}).B) || 0);
+        out.chips = [
+          { l: "레드팀 압력", v: pa + "%", tone: "pink" },
+          { l: "블루팀 압력", v: pb + "%", tone: "cyan" },
+          { l: "총 펌프", v: totalPumps + "회" },
+        ];
+        out.extraHtml = `<div class="rl-dual">
+          <div class="rl-dual-row"><span class="rl-dual-name">레드팀</span><div class="rl-meter"><div class="rl-meter-fill pink" style="width:${Math.min(100, pa)}%"></div></div><b>${pa}%</b></div>
+          <div class="rl-dual-row"><span class="rl-dual-name">블루팀</span><div class="rl-meter"><div class="rl-meter-fill cyan" style="width:${Math.min(100, pb)}%"></div></div><b>${pb}%</b></div>
+        </div>`;
+        if (isEnded && r.winningTeam) out.note = `🏆 ${teamName(r.winningTeam)} 우승!`;
+      } else {
+        const p = Math.round(((r.pressure || {}).ALL) || 0);
+        out.chips = [
+          { l: "풍선 압력", v: p + "%", tone: p >= 80 ? "pink" : "yellow" },
+          { l: "총 펌프", v: totalPumps + "회" },
+          { l: "최다 펌프", v: maxPump + "회" },
+        ];
+        out.extraHtml = `<div class="rl-dual">
+          <div class="rl-dual-row"><span class="rl-dual-name">🎈 풍선</span><div class="rl-meter"><div class="rl-meter-fill ${p >= 80 ? "pink" : "yellow"}" style="width:${Math.min(100, p)}%"></div></div><b>${p}%</b></div>
+        </div>`;
+      }
+      if (isEnded && r.popped && r.poppedByName) out.note = `💥 팡! ${r.poppedByName}님이 풍선을 터뜨렸어요!`;
+      out.rows = pumpList.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, x.count + "회 펌프", {
+          name: x.name, team: x.team, bar: maxPump ? (x.count / maxPump) * 100 : 0,
+          winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = isPlaying ? "아직 펌프질한 참가자가 없어요!" : "펌프 기록이 없어요.";
+      return out;
+    }
+
+    if (key === "reaction") {
+      const stops = r.stops || {};
+      const list = entriesOf(stops).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        const p = pm[e.id];
+        return { cid: e.id, name: p.name, team: p.team, elapsed: Number(e.v && e.v.elapsed) || 0, diff: Number(e.v && e.v.diff) || 0 };
+      }).sort(function (a, b) { return a.diff - b.diff; });
+      const hidden = now >= (r.hideAt || 0);
+      const remMs = Math.max(0, (r.deadlineAt || 0) - now);
+      out.chips = [
+        { l: "타이머", v: hidden ? "🙈 숨김" : "👁 표시 중", tone: hidden ? "pink" : "cyan" },
+        { l: "STOP", v: list.length + "명", tone: list.length ? "yellow" : "" },
+        { l: "남은 시간", v: formatSec(remMs / 1000) },
+      ];
+      if (isPlaying) out.note = hidden ? "🙈 타이머 숨김 — 참가자 STOP 대기 중" : `👁 타이머 표시 중 — ${Math.max(0, ((r.hideAt || 0) - now) / 1000).toFixed(1)}초 후 숨김`;
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, `${(x.elapsed / 1000).toFixed(2)}초 · 오차 ${(x.diff / 1000).toFixed(3)}초`, {
+          name: x.name, team: x.team, winner: !!w, points: w ? w.points : 0,
+          bar: Math.max(0, 100 - (x.diff / 1000) * 25),
+        });
+      });
+      if (!out.rows.length) out.boardNote = isPlaying ? (hidden ? "아직 STOP 기록이 없어요!" : "타이머가 사라진 뒤 STOP을 누를 수 있어요!") : "STOP 기록이 없어요.";
+      return out;
+    }
+
+    if (key === "stroop") {
+      const total = r.total || 8;
+      const list = (r.rows || []).slice();
+      const finishedN = list.filter(function (x) { return x.finished; }).length;
+      const maxProg = list.reduce(function (a, x) { return Math.max(a, x.progress || 0); }, 0);
+      const wrongN = list.reduce(function (a, x) { return a + (x.wrong || 0); }, 0);
+      out.chips = [
+        { l: "완주", v: finishedN + "명", tone: finishedN ? "cyan" : "" },
+        { l: "최고", v: maxProg + "/" + total + "문제", tone: "yellow" },
+        { l: "총 오답", v: wrongN + "회" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.clientId];
+        const metric = (x.finished && x.finishMs) ? `${(x.finishMs / 1000).toFixed(2)}초 완주` : `${x.progress || 0}/${total}문제${x.wrong ? ` · 오답 ${x.wrong}` : ""}`;
+        return mkRow(x.clientId, pm, metric, {
+          name: x.name, team: x.team, bar: total ? ((x.progress || 0) / total) * 100 : 0,
+          winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      return out;
+    }
+
+    if (key === "race") {
+      const racers = (r.racers || []).slice();
+      const sorted = racers.slice().sort(function (a, b) { return (b.progress || 0) - (a.progress || 0); });
+      const leader = sorted[0];
+      out.chips = [
+        { l: "1위", v: leader ? `${leader.name} ${Math.round((leader.progress || 0) * 100)}%` : "—", tone: "yellow" },
+        { l: "참가", v: racers.length + "명" },
+      ];
+      if (isEnded) {
+        out.rows = (r.winners || []).slice(0, 5).map(function (w) {
+          return mkRow(w.clientId, pm, "🏁 결승선 통과", { name: w.name, team: w.team, winner: true, points: w.points || 0 });
+        });
+        if (!out.rows.length) out.boardNote = "결승선을 통과한 참가자가 없어요.";
+      } else {
+        out.rows = sorted.slice(0, 5).map(function (x) {
+          return mkRow(x.clientId, pm, `${Math.round((x.progress || 0) * 100)}%`, {
+            name: x.name, team: x.team, bar: (x.progress || 0) * 100,
+          });
+        });
+        if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      }
+      return out;
+    }
+
+    if (key === "dog") {
+      const list = entriesOf(r.levels).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        const p = pm[e.id];
+        return { cid: e.id, name: p.name, team: p.team, level: Number(e.v) || 0 };
+      }).sort(function (a, b) { return b.level - a.level; });
+      const max = list.length ? list[0].level : 0;
+      out.chips = [
+        { l: "최고 소리", v: max > 0 ? max.toFixed(1) + "/100" : "대기", tone: "yellow" },
+        { l: "참가", v: list.length + "명" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, x.level.toFixed(1) + "/100", {
+          name: x.name, team: x.team, bar: x.level, winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      else if (max <= 0 && isPlaying) out.boardNote = "아직 소리를 낸 참가자가 없어요!";
+      return out;
+    }
+
+    if (key === "kart") {
+      const players = r.players || {};
+      const list = Object.keys(players).filter(function (cid) { return !!pm[cid]; }).map(function (cid) {
+        const ps = players[cid] || {}, p = pm[cid];
+        return { cid: cid, name: p.name, team: p.team, progress: Number(ps.progress) || 0, finished: !!ps.finished, finishTime: ps.finishTime, boosts: Number(ps.boosts) || 0 };
+      }).sort(function (a, b) {
+        if (a.finished !== b.finished) return a.finished ? -1 : 1;
+        if (a.finished && b.finished) return (a.finishTime || 0) - (b.finishTime || 0);
+        return b.progress - a.progress;
+      });
+      const finishedN = list.filter(function (x) { return x.finished; }).length;
+      if (r.teamMode) {
+        const ts = r.teamStats || {};
+        const a = ts.A || { avg: 0 }, b = ts.B || { avg: 0 };
+        const av = Math.round(a.avg || 0), bv = Math.round(b.avg || 0);
+        out.chips = [
+          { l: "레드팀 평균", v: av + "%", tone: "pink" },
+          { l: "블루팀 평균", v: bv + "%", tone: "cyan" },
+          { l: "완주", v: finishedN + "명" },
+        ];
+        out.extraHtml = `<div class="rl-dual">
+          <div class="rl-dual-row"><span class="rl-dual-name">레드팀</span><div class="rl-meter"><div class="rl-meter-fill pink" style="width:${Math.min(100, av)}%"></div></div><b>${av}%</b></div>
+          <div class="rl-dual-row"><span class="rl-dual-name">블루팀</span><div class="rl-meter"><div class="rl-meter-fill cyan" style="width:${Math.min(100, bv)}%"></div></div><b>${bv}%</b></div>
+        </div>`;
+        if (isEnded && r.winningTeam) out.note = `🏆 ${teamName(r.winningTeam)} 우승!`;
+      } else {
+        const leader = list[0];
+        out.chips = [
+          { l: "1위", v: leader ? `${leader.name} ${leader.progress.toFixed(0)}%` : "—", tone: "yellow" },
+          { l: "완주", v: finishedN + "명" },
+        ];
+      }
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, `${x.progress.toFixed(1)}%${x.boosts ? " · 🚀" + x.boosts : ""}`, {
+          name: x.name, team: x.team, bar: x.progress, winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      return out;
+    }
+
+    if (key === "snowball") {
+      const scores = r.scores || {}, throwsM = r.throws || {};
+      const maxThrows = r.maxThrows || 5;
+      const list = entriesOf(scores).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        const p = pm[e.id];
+        return { cid: e.id, name: p.name, team: p.team, score: Number(e.v) || 0, throws: Number(throwsM[e.id]) || 0 };
+      }).sort(function (a, b) { return (b.score - a.score) || (b.throws - a.throws); });
+      const maxScore = list.length ? list[0].score : 0;
+      const totalThrows = list.reduce(function (a, x) { return a + x.throws; }, 0);
+      out.chips = [
+        { l: "최고 점수", v: maxScore + "점", tone: "yellow" },
+        { l: "총 투척", v: totalThrows + "개" },
+        { l: "참가", v: list.length + "명" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, `${x.score}점 · ${x.throws}/${maxThrows}회`, {
+          name: x.name, team: x.team, bar: maxScore ? (x.score / maxScore) * 100 : 0,
+          winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      return out;
+    }
+
+    if (key === "bowling") {
+      const players = r.players || {};
+      const list = Object.keys(players).filter(function (cid) { return !!pm[cid]; }).map(function (cid) {
+        const ps = players[cid] || {}, p = pm[cid];
+        return { cid: cid, name: p.name, team: p.team, total: Number(ps.total) || 0, frame: Number(ps.frame) || 0, done: !!ps.done };
+      }).sort(function (a, b) {
+        return (b.total - a.total) || ((a.done ? 0 : 1) - (b.done ? 0 : 1));
+      });
+      const maxTotal = list.length ? list[0].total : 0;
+      out.chips = [
+        { l: "최다 핀", v: maxTotal + "핀", tone: "yellow" },
+        { l: "참가", v: list.length + "명" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        const frameTxt = x.done ? "완료" : Math.min(3, x.frame + 1) + "프레임";
+        return mkRow(x.cid, pm, `${x.total}핀 · ${frameTxt}`, {
+          name: x.name, team: x.team, bar: Math.min(100, (x.total / 30) * 100),
+          winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = isPlaying ? "아직 굴린 참가자가 없어요!" : "볼링 참가자가 없어요.";
+      return out;
+    }
+
+    if (key === "decibel") {
+      const peaks = r.peaks || {}, latest = r.latest || {};
+      const list = entriesOf(peaks).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        const p = pm[e.id];
+        return { cid: e.id, name: p.name, team: p.team, peak: Number(e.v) || 0, live: Number(latest[e.id]) || 0 };
+      }).sort(function (a, b) { return b.peak - a.peak; });
+      const top = list[0];
+      const maxLive = list.reduce(function (a, x) { return Math.max(a, x.live); }, 0);
+      out.chips = [
+        { l: "최고 dB", v: top && top.peak > 0 ? top.peak.toFixed(1) + " dB" : "기록 대기", tone: "yellow" },
+        { l: "현재 최고", v: maxLive > 0 ? maxLive.toFixed(1) + " dB" : "—", tone: "pink" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, x.peak > 0 ? x.peak.toFixed(1) + " dB" : "—", {
+          name: x.name, team: x.team, bar: x.peak > 0 ? Math.max(2, Math.min(100, ((x.peak - 30) / 90) * 100)) : 0,
+          winner: !!w, points: w ? w.points : 0,
+        });
+      });
+      if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      else if (!(top && top.peak > 0)) out.boardNote = "아직 소리 기록이 없어요 — 마이크나 버튼으로 소리쳐 보세요!";
+      return out;
+    }
+
+    return out;
+  }
+
+  function renderRoundRows(live, st) {
+    if (!live.rows.length) {
+      return `<div class="empty-note rrl-empty">${escapeHtml(live.boardNote || "라운드를 시작하면 1~5등 결과가 여기에 표시됩니다.")}</div>`;
+    }
+    return live.rows.slice(0, 5).map(function (row, i) {
+      const rank = i + 1;
+      const cls = "rrl-row rank-" + rank + (row.winner ? " winner" : "") + (row.bar != null ? " has-bar" : "");
+      return `<div class="${cls}">
+        <span class="rrl-rank">${rank}</span>
+        <span class="rrl-name">${row.demo ? "🤖 " : ""}${escapeHtml(row.name)}${st.mode === "team" && row.team ? ` <span class="team-pill ${row.team === "B" ? "team-b" : "team-a"}">${teamName(row.team)}</span>` : ""}</span>
+        <span class="rrl-right">
+          ${row.metric ? `<span class="rrl-metric">${escapeHtml(row.metric)}</span>` : ""}
+          ${row.winner && row.points ? `<span class="rrl-pts">🏆 +${row.points}점</span>` : ""}
+        </span>
+        ${row.bar != null ? `<div class="rrl-bar"><div class="rrl-fill" style="width:${Math.max(2, Math.round(row.bar))}%"></div></div>` : ""}
+      </div>`;
+    }).join("");
+  }
+
+  function setCachedHtml(el, key, html) {
+    if (liveCache[key] === html) return;
+    liveCache[key] = html;
+    el.innerHTML = html;
+  }
+
+  function updateLivePanel() {
+    if (!state || !els.rmLiveSection) return;
+    const st = state;
+    const now = serverNow();
+    const key = st.activeGame;
+    const g = key ? GAME_MAP[key] : null;
+    const r = (st.round && !st.round.preview) ? st.round : null;
+    const hasRound = !!(r && (st.phase === "countdown" || st.phase === "playing" || st.phase === "ended"));
+    const pm = playerMap(st);
+    const icon = g ? g.icon : "🎮";
+    const name = g ? g.name : "게임을 선택하세요";
+
+    let phaseKey = "idle", badge = "대기", big = "—", ratio = null, note = "";
+    if (st.phase === "countdown" && hasRound) {
+      phaseKey = "countdown";
+      const rem = st.countdownEndsAt ? Math.max(0, st.countdownEndsAt - now) : 0;
+      const n = Math.max(1, Math.ceil(rem / 1000));
+      badge = "카운트다운 3·2·1";
+      big = String(n);
+      ratio = Math.min(100, Math.max(0, (1 - rem / 3000) * 100));
+      note = `⏳ ${g ? g.name : "게임"} · ${n}초 후 시작!`;
+    } else if (st.phase === "playing" && hasRound) {
+      phaseKey = "playing";
+      const endAt = r.endsAt || (key === "reaction" ? r.deadlineAt : null);
+      if (endAt) {
+        const remMs = Math.max(0, endAt - now);
+        big = formatSec(remMs / 1000);
+        badge = `진행 중 · 남은 ${formatSec(remMs / 1000)}`;
+        const totalMs = Math.max(1, endAt - (r.startedAt || endAt));
+        ratio = Math.min(100, Math.max(0, (1 - remMs / totalMs) * 100));
+      } else {
+        big = "LIVE";
+        badge = "진행 중";
+        ratio = null;
+      }
+      note = "🟢 진행 중";
+    } else if (st.phase === "ended" && hasRound) {
+      phaseKey = "ended";
+      badge = "종료";
+      big = "종료";
+      ratio = 100;
+      note = "라운드 종료 · 이번 라운드 최종 결과를 확인하세요.";
+    } else {
+      phaseKey = "idle";
+      badge = "대기";
+      big = "—";
+      ratio = 0;
+      note = g ? `미리보기 · ${g.name} — 시작 버튼을 누르면 3·2·1 카운트다운 후 시작!` : "게임을 선택하면 실시간 진행 상황이 표시됩니다.";
+    }
+
+    const live = (hasRound && st.phase !== "countdown")
+      ? liveForGame(key, st, r, pm, now, st.phase === "playing", st.phase === "ended")
+      : {
+        chips: [], extraHtml: "", rows: [], note: "", summary: "",
+        boardNote: st.phase === "countdown" ? "⏳ 카운트다운 후 시작됩니다 — 곧 1~5등 결과가 표시돼요!" : "라운드를 시작하면 1~5등 결과가 여기에 표시됩니다.",
+      };
+    if (live.note && phaseKey !== "idle") note = live.note;
+
+    if (liveLast.phase !== phaseKey) {
+      liveLast.phase = phaseKey;
+      els.rmLiveBadge.className = "rl-badge " + phaseKey;
+      els.rmLiveTimer.className = "rl-timer " + phaseKey;
+    }
+    els.rmLiveIcon.textContent = icon;
+    els.rmLiveGame.textContent = name;
+    if (liveLast.badge !== badge) { liveLast.badge = badge; els.rmLiveBadge.textContent = badge; }
+    if (liveLast.timer !== big) { liveLast.timer = big; els.rmLiveTimer.textContent = big; }
+    if (liveLast.note !== note) { liveLast.note = note; els.rmLiveNote.textContent = note; }
+    const pct = ratio == null ? 0 : Math.round(ratio);
+    if (liveLast.ratio !== pct) { liveLast.ratio = pct; els.rmLiveBarFill.style.width = pct + "%"; }
+
+    setCachedHtml(els.rmLiveChips, "chips", live.chips.map(function (c) {
+      return `<span class="rl-chip ${c.tone || ""}"><span class="rl-chip-l">${escapeHtml(c.l)}</span><b>${escapeHtml(c.v)}</b></span>`;
+    }).join(""));
+    setCachedHtml(els.rmLiveExtra, "extra", live.extraHtml || "");
+
+    let roundMeta = "1~5등";
+    if (phaseKey === "countdown") roundMeta = "곧 시작";
+    else if (phaseKey === "playing") roundMeta = "진행 중 · 실시간 1~5등";
+    else if (phaseKey === "ended") roundMeta = "종료 · 최종 1~5등";
+    els.rmRoundMeta.textContent = roundMeta;
+    setCachedHtml(els.rmRoundResults, "rows", renderRoundRows(live, st));
+    const summary = (phaseKey === "ended" && live.summary) ? live.summary : "";
+    setCachedHtml(els.rmRoundSummary, "summary", summary ? escapeHtml(summary) : "");
+    els.rmRoundSummary.style.display = summary ? "block" : "none";
   }
 
   // ------------------------------------------------------------------ config panel
@@ -408,7 +928,8 @@
     let html = `<div class="config-note" style="margin-bottom:0"><b>${g.icon} ${escapeHtml(g.name)}</b> — ${escapeHtml(g.help)}</div>`;
 
     if (key === "clicker") {
-      html += `<label class="field-label">⚡ 배틀 시간 <b id="rmClickerDurLabel" style="color:var(--yellow)">${draft.clicker.duration}초</b></label>` + durationHtml("rmClickerDur", [10, 12, 15], draft.clicker.duration, 10, 15);
+      html += `<label class="field-label">⚡ 터치터치 시간 <b id="rmClickerDurLabel" style="color:var(--yellow)">${draft.clicker.duration}초</b></label>` + durationHtml("rmClickerDur", [10, 30], draft.clicker.duration, 5, 180) +
+        `<div class="config-note"><b>10초·30초</b> 프리셋을 누르거나 5~180초 직접 입력! 가장 많이 누른 상위 ${state ? state.config.winnerCount : 1}명에게 100/60/40점.</div>`;
     } else if (key === "balloon") {
       html += `<label class="field-label">🎈 풍선 터뜨리기 제한 시간 <b id="rmBalloonDurLabel" style="color:var(--yellow)">${draft.balloon.duration}초</b></label>` +
         durationHtml("rmBalloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180) +
@@ -451,7 +972,7 @@
     }
     el.innerHTML = html;
 
-    if (key === "clicker") bindDuration("rmClickerDur", draft.clicker, 10, 15, "rmClickerDurLabel");
+    if (key === "clicker") bindDuration("rmClickerDur", draft.clicker, 5, 180, "rmClickerDurLabel");
     if (key === "balloon") bindDuration("rmBalloonDur", draft.balloon, 5, 180, "rmBalloonDurLabel");
     if (key === "decibel") bindDuration("rmDecibelDur", draft.decibel, 5, 60, "rmDecibelDurLabel");
     if (key === "ox") {
@@ -509,6 +1030,7 @@
   function remoteTick() {
     if (!state) return;
     updateNowAndButtons();
+    updateLivePanel();
   }
 
   // ------------------------------------------------------------------ boot

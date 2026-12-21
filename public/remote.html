@@ -59,6 +59,29 @@
       <button type="button" class="btn" id="rmNext">🔄 다음 라운드</button>
     </div>
 
+    <section class="remote-section remote-live" id="rmLiveSection">
+      <h2>🎯 실시간 진행 상황 <span class="rl-badge idle" id="rmLiveBadge">대기</span></h2>
+      <div class="rl-top">
+        <div class="rl-game"><span id="rmLiveIcon">🎮</span><b id="rmLiveGame">게임을 선택하세요</b></div>
+        <div class="rl-timer idle" id="rmLiveTimer">—</div>
+      </div>
+      <div class="rl-bar"><div class="rl-bar-fill" id="rmLiveBarFill"></div></div>
+      <div class="rl-note" id="rmLiveNote">게임을 선택하면 실시간 진행 상황이 표시됩니다.</div>
+      <div class="rl-chips" id="rmLiveChips"></div>
+      <div class="rl-extra" id="rmLiveExtra"></div>
+    </section>
+
+    <section class="remote-section" id="rmRoundSection">
+      <h2>🏅 이번 라운드 결과 <span class="rs-meta" id="rmRoundMeta">1~5등</span></h2>
+      <div id="rmRoundResults" class="rrl-list"></div>
+      <div class="rrl-summary" id="rmRoundSummary" style="display:none"></div>
+    </section>
+
+    <section class="remote-section">
+      <h2>🏆 전체 누적 순위 <span class="rs-meta" id="rmLbMeta">개인전 · 1~5등</span></h2>
+      <div id="rmLeaderboard" class="remote-leaderboard"></div>
+    </section>
+
     <section class="remote-section">
       <h2>🎮 게임 선택 <span class="rs-meta">13종 · 탭 1번으로 무대 전환</span></h2>
       <div id="rmGames" class="remote-games"></div>
@@ -101,11 +124,6 @@
         <button type="button" class="btn danger-outline" id="rmResetWinners">🧹 당첨자 목록 초기화</button>
         <button type="button" class="btn danger-outline" id="rmResetScores">점수 초기화</button>
       </div>
-    </section>
-
-    <section class="remote-section">
-      <h2>🏆 실시간 TOP 5 <span class="rs-meta" id="rmLbMeta">개인전</span></h2>
-      <div id="rmLeaderboard" class="remote-leaderboard"></div>
     </section>
 
     <div class="remote-hint">💡 PC에서는 <b>/host</b>, 관객은 <b>/join</b>을 엽니다. 이 리모컨의 모든 조작은 연결된 무대와 관객 화면에 실시간 반영됩니다.</div>

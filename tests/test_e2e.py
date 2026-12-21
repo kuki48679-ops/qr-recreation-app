@@ -131,9 +131,13 @@ async def run_tests():
     status, _, body = http_get("/api/health")
     health = json.loads(body)
     assert_true(status == 200 and health["ok"] and health["games"] == 13, f"health failed: {health}")
+    status, _, body = http_get("/api/games")
+    games_api = json.loads(body)["games"]
+    assert_true(games_api[0]["key"] == "clicker" and games_api[0]["name"] == "터치터치", f"clicker rename failed: {games_api[0]}")
+    assert_true(all(g["name"] != "광클 배틀" for g in games_api), "old clicker name still present")
     status, ctype, body = http_get("/api/qr.png?text=" + urllib.parse.quote("https://example.com/join"))
     assert_true(status == 200 and ctype.startswith("image/png") and len(body) > 500, "QR endpoint failed")
-    print("   OK: /, /join, /host, /remote, /api/health (13 games), /api/qr.png")
+    print("   OK: /, /join, /host, /remote, /api/health (13 games), /api/qr.png, 터치터치 rename")
 
     # ---------------------------------------------------------------- 2. Remote PIN gate
     print("2) Remote PIN protection ...")
@@ -246,6 +250,22 @@ async def run_tests():
         await host.wait_state(lambda s: next(p["score"] for p in s["players"] if p["id"] == client_id) == 0, label="score reset")
         await aud.wait_state(lambda s: next(p["score"] for p in s["players"] if p["id"] == client_id) == 0, label="aud score reset")
         print(f"   OK: countdown→playing ({elapsed_to_playing:.2f}s wait left), input rejected in countdown, clicks=3, reset controls verified")
+
+        # 터치터치(clicker) duration: 10/30 presets + custom 5~180s (clamped)
+        async def clicker_duration_case(cfg_duration: int, expected: int):
+            rr = await remote.rpc("game:start", game="clicker", config={"duration": cfg_duration})
+            assert_true(rr["ok"], f"clicker start {cfg_duration} failed: {rr}")
+            hs = await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "playing", timeout=5, label=f"clicker {cfg_duration} playing")
+            rd = hs["round"]
+            assert_true(rd["duration"] == expected and abs((rd["endsAt"] - rd["startedAt"]) - expected * 1000) < 50,
+                        f"clicker duration {cfg_duration} -> {rd['duration']} timing wrong (expected {expected})")
+            rr = await remote.rpc("game:control", action="finish")
+            assert_true(rr["ok"], rr)
+            await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "ended", timeout=4, label=f"clicker {cfg_duration} ended")
+        await clicker_duration_case(30, 30)
+        await clicker_duration_case(5, 5)
+        await clicker_duration_case(999, 180)
+        print("   OK: 터치터치 duration presets/custom — 30초, 5초(하한), 999→180초(상한) verified")
 
         # ------------------------------------------------------------ 6. Real player mechanics
         print("6) Real-player mechanics (OX, 초성, 눈감고 10초, 풍선 pop & timer expiry, 데시벨 mic/fallback) ...")

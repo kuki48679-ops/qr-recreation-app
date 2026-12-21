@@ -31,7 +31,7 @@
   // Local drafts for game config (persisted so the MC's inputs survive reload)
   const DRAFT_KEY = "qrrec_host_draft_v1";
   let draft = {
-    clicker: { duration: 12 },
+    clicker: { duration: 10 },
     ox: { question: "", answer: "O" },
     chosung: { chosung: "", hint: "", answer: "" },
     balloon: { duration: 30 },
@@ -711,8 +711,8 @@
       <div class="config-desc">${escapeHtml(g.desc)}</div>`;
 
     if (key === "clicker") {
-      html += durationControlHtml("clickerDur", [10, 12, 15], draft.clicker.duration, 10, 15, "배틀 시간");
-      html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>에게 100/60/40점.</div>`;
+      html += durationControlHtml("clickerDur", [10, 30], draft.clicker.duration, 5, 180, "터치터치 시간");
+      html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>에게 100/60/40점. <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
     } else if (key === "ox") {
       html += `<label class="field-label" for="oxQuestion">문제</label>
         <textarea id="oxQuestion" maxlength="200" placeholder="예: 대한민국의 수도는 서울이다.">${escapeHtml(draft.ox.question)}</textarea>
@@ -751,7 +751,7 @@
     }
     el.innerHTML = html;
 
-    if (key === "clicker") bindDurationControl("clickerDur", draft.clicker, 10, 15);
+    if (key === "clicker") bindDurationControl("clickerDur", draft.clicker, 5, 180);
     if (key === "balloon") bindDurationControl("balloonDur", draft.balloon, 5, 180);
     if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
     if (key === "ox") {

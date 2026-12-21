@@ -4,7 +4,7 @@
 
   const TEAM_NAMES = { A: "레드팀", B: "블루팀" };
   const GAMES = [
-    { key: "clicker", icon: "⚡", name: "광클 배틀", tag: "스피드", desc: "10~15초 동안 가장 빠르게 연타 배틀!", help: "호스트가 시작하면 초록색 버튼을 미친 듯이 연타하세요!", color: "#facc15" },
+    { key: "clicker", icon: "⚡", name: "터치터치", tag: "스피드", desc: "10초·30초 또는 원하는 시간 동안 가장 빠르게 연타 배틀!", help: "호스트가 시작하면 초록색 버튼을 미친 듯이 연타하세요!", color: "#facc15" },
     { key: "ox", icon: "⭕❌", name: "OX 퀴즈", tag: "퀴즈", desc: "호스트가 출제한 문제를 O/X로 맞히고 빠른 정답 보너스까지!", help: "문제를 읽고 O 또는 X를 빠르게 선택하세요. 정답자 전원 +30점, 가장 빠른 정답자는 추가 보너스!", color: "#38bdf8" },
     { key: "chosung", icon: "🔤", name: "초성 퀴즈", tag: "퀴즈", desc: "초성과 힌트를 보고 선착순으로 정답을 입력!", help: "화면의 초성과 힌트를 보고 정답을 입력하세요. 먼저 맞힌 사람이 당첨!", color: "#fb923c" },
     { key: "lucky", icon: "🎲", name: "럭키 드로우", tag: "추첨", desc: "접속자 중 룰렛으로 당첨자를 뽑고 +200점!", help: "룰렛이 멈추면 당첨! 당첨자에게는 +200점이 지급됩니다.", color: "#c084fc" },

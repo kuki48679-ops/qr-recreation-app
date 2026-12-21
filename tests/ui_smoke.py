@@ -129,6 +129,8 @@ def main():
             assert aud.locator("#audCountdown .aud-cd-num").count() == 1
             remote.wait_for_function("document.querySelector('#rnPhase').textContent === 'COUNTDOWN'", timeout=2000)
             assert "후 시작" in remote.locator("#rnState").inner_text()
+            assert "카운트다운 3·2·1" in remote.locator("#rmLiveBadge").inner_text()
+            assert remote.locator("#rmRoundResults .rrl-row").count() == 0
             print("OK countdown overlay visible on host + audience, remote shows COUNTDOWN")
 
             host.wait_for_selector('.game-stage[data-game="balloon"]', timeout=6000)
@@ -136,8 +138,16 @@ def main():
             aud.wait_for_selector("#btnAudPump", timeout=3000)
             remote.wait_for_function("document.querySelector('#rnPhase').textContent === 'PLAYING'", timeout=3000)
             assert "40초" in host.locator("#roundInfoNote").inner_text(), "host note should show 40초"
+            # remote live progress: phase badge + remaining time + balloon pressure chips
+            assert "진행 중" in remote.locator("#rmLiveBadge").inner_text() and "남은" in remote.locator("#rmLiveBadge").inner_text()
+            remote.wait_for_function("document.querySelectorAll('#rmLiveChips .rl-chip').length >= 1", timeout=3000)
+            balloon_chips = remote.locator("#rmLiveChips").inner_text()
+            assert "풍선 압력" in balloon_chips and "%" in balloon_chips, f"remote balloon live chips wrong: {balloon_chips}"
             # demo pumps should raise pressure
             host.wait_for_function("parseInt(document.querySelector('#hostStage .balloon-pressure-big, #hostStage .balloon-col .balloon-pressure-big')?.textContent || '0', 10) > 0", timeout=5000)
+            # remote round results (live 1~5등) with pump metric
+            remote.wait_for_function("document.querySelectorAll('#rmRoundResults .rrl-row').length >= 1", timeout=4000)
+            assert "펌프" in remote.locator("#rmRoundResults").inner_text()
             host.screenshot(path=str(SHOTS / "host-balloon-countdown.png"))
             host.screenshot(path=str(SHOTS / "host-balloon.png"))
             aud.screenshot(path=str(SHOTS / "audience-balloon.png"))
@@ -146,7 +156,11 @@ def main():
 
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
-            print("OK remote stop ended balloon round")
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            assert remote.locator("#rmRoundResults .rrl-row.winner").count() >= 1, "remote ended round should mark winner badge"
+            assert remote.locator("#rmRoundSummary").is_visible(), "remote ended round summary should be visible"
+            remote.screenshot(path=str(SHOTS / "remote-balloon-results.png"))
+            print("OK remote stop ended balloon round + remote shows round result (1~5등)")
 
             # 6. Lucky draw lotto machine (3 winners)
             remote.click('.remote-game-btn[data-game="lucky"]')
@@ -171,9 +185,30 @@ def main():
             aud.screenshot(path=str(SHOTS / "audience-lucky-ended.png"))
             print("OK lucky lotto machine: 3 balls revealed into tray + audience results")
 
-            # 7. Clicker actual tap on audience
+            # 7. 터치터치(clicker): rename + 10/30s presets + custom + actual tap on audience
+            assert "터치터치" in host.locator('.game-card[data-game="clicker"]').inner_text()
+            assert "광클" not in host.locator(".games-grid").inner_text()
             remote.click('.remote-game-btn[data-game="clicker"]')
-            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('배틀 시간')", timeout=3000)
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('터치터치 시간')", timeout=3000)
+            assert "터치터치" in host.locator(".config-title").inner_text()
+            host_clicker_presets = host.locator("#clickerDurPresets .preset-chip").all_inner_texts()
+            assert host_clicker_presets == ["10초", "30초"], f"host clicker presets wrong: {host_clicker_presets}"
+            assert host.locator("#clickerDurPresets .preset-chip.active").inner_text() == "10초", "default clicker duration should be 10초"
+            remote_clicker_presets = remote.locator("#rmClickerDurPresets .preset-chip").all_inner_texts()
+            assert remote_clicker_presets == ["10초", "30초"], f"remote clicker presets wrong: {remote_clicker_presets}"
+            assert remote.locator("#rmClickerDurCustom").get_attribute("min") == "5" and remote.locator("#rmClickerDurCustom").get_attribute("max") == "180"
+            remote.click('#rmClickerDurPresets .preset-chip[data-sec="30"]')
+            assert remote.locator("#rmClickerDurCustom").input_value() == "30"
+            assert remote.locator("#rmClickerDurLabel").inner_text() == "30초"
+            remote.fill("#rmClickerDurCustom", "7")
+            assert remote.locator("#rmClickerDurPresets .preset-chip.active").count() == 0
+            assert remote.locator("#rmClickerDurLabel").inner_text() == "7초"
+            remote.fill("#rmClickerDurCustom", "3")  # out of range (5~180) -> not applied yet
+            remote.locator("#rmClickerDurCustom").press("Tab")  # blur clamps to 5
+            assert remote.locator("#rmClickerDurCustom").input_value() == "5"
+            remote.click('#rmClickerDurPresets .preset-chip[data-sec="10"]')
+            assert remote.locator("#rmClickerDurCustom").input_value() == "10"
+            print("OK 터치터치 rename + 10/30초 presets + custom 5~180초 on host & remote")
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
             aud.wait_for_selector("#btnAudClick", timeout=7000)
@@ -187,7 +222,9 @@ def main():
             aud.screenshot(path=str(SHOTS / "audience-clicker.png"))
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
-            print("OK clicker: audience taps reach host stage, remote stop")
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            assert "회" in remote.locator("#rmRoundResults").inner_text(), "remote clicker round result should show click count"
+            print("OK 터치터치: audience taps reach host stage, remote result shows clicks, remote stop")
 
             # 8. OX quiz input + answer + reveal from remote
             remote.click('.remote-game-btn[data-game="ox"]')
@@ -228,7 +265,14 @@ def main():
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             host.wait_for_function("document.querySelectorAll('.decibel-top5-row').length === 5", timeout=3000)
             host.screenshot(path=str(SHOTS / "host-decibel-top5.png"))
-            print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host")
+            # remote shows final round Top 5 (1~5등) with dB metric + points, plus overall Top 5 below
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            remote.wait_for_function("document.querySelectorAll('#rmRoundResults .rrl-row').length === 5", timeout=4000)
+            dec_result_text = remote.locator("#rmRoundResults").inner_text()
+            assert "dB" in dec_result_text and "+150점" in dec_result_text, f"remote decibel round result wrong: {dec_result_text}"
+            assert remote.locator("#rmLeaderboard .rlb-row").count() == 5, "remote overall Top 5 leaderboard should show 5 rows"
+            remote.screenshot(path=str(SHOTS / "remote-decibel-results.png"))
+            print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host + remote round result 1~5등")
 
             # 10. Host header / remote stage toggles sync
             host.click("#btnStageOnly")
