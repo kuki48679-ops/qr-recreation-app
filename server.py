@@ -32,7 +32,7 @@ HOST_PIN = os.environ.get("HOST_PIN", "1234")
 COUNTDOWN_MS = 3000
 MAX_PLAYERS = 500
 # 정답 공개 후 다음 문제로 자동 넘김까지 대기 시간 (OX·초성 공통)
-AUTO_NEXT_DELAY_MS = 3500
+AUTO_NEXT_DELAY_MS = 5000
 # 럭키 드로우를 제외한 모든 게임의 결과는 1~5등(Top 5)으로 표시
 TOP_RESULTS_N = 5
 # 조용히 끊긴 모바일 연결을 빠르게 정리하기 위한 WebSocket 하트비트 (앱 레벨 ping/pong)
@@ -430,6 +430,7 @@ class Hub:
             "oxRanking": self.ox_ranking(),
             "oxRoundsPlayed": self.ox_rounds_played,
             "oxAutoNext": bool(self.ox_auto_next),
+            "autoNextDelayMs": AUTO_NEXT_DELAY_MS,
             "chosungPoints": self.chosung_points_map(),
             "chosungRanking": self.chosung_ranking(),
             "chosungRoundsPlayed": self.chosung_rounds_played,
@@ -2114,7 +2115,7 @@ class Hub:
         if explain:
             summary = f"{summary} · 💡 {explain}"
 
-        # ⏭️ 자동 다음 문제: 덱에 다음 문제가 있으면 3.5초 뒤 자동으로 이어서 출제, 마지막 문제면 최종 1~5등 요약
+        # ⏭️ 자동 다음 문제: 덱에 다음 문제가 있으면 5초 뒤 자동으로 이어서 출제, 마지막 문제면 최종 1~5등 요약
         deck = r.get("deck") or []
         nxt = None
         next_idx = -1
@@ -3066,7 +3067,7 @@ async def remote_page():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "games": len(GAMES), "activeGame": hub.active_game, "phase": hub.phase, "connectedCount": len(hub.connected_ids())}
+    return {"ok": True, "games": len(GAMES), "activeGame": hub.active_game, "phase": hub.phase, "connectedCount": len(hub.connected_ids()), "autoNextDelayMs": AUTO_NEXT_DELAY_MS}
 
 
 @app.post("/api/leave")

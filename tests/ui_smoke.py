@@ -529,14 +529,17 @@ def main():
             aud.screenshot(path=str(SHOTS / "audience-ox.png"))
             reveal_if_playing(host, remote)
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
-            # 3.5초 뒤 자동으로 다음 문제(9/10)로 넘어가므로 공개 직후 한 번에 빠르게 확인
+            # 5초 뒤 자동으로 다음 문제(9/10)로 넘어가므로 공개 직후 한 번에 빠르게 확인
             host_snap = host.evaluate("""() => ({
               expl: document.querySelector('.ox-explain-box')?.innerText || '',
               banner: document.querySelector('.gs-autonext-banner')?.innerText || '',
+              cd: document.querySelector('#gsOxAutoNext')?.textContent || '',
               rank: document.querySelector('#gsOxRankBoard')?.innerText || ''
             })""")
             assert deck_ex in host_snap["expl"], f"host explanation missing: {host_snap['expl']}"
             assert "자동 다음 문제" in host_snap["banner"], f"host auto-next banner missing: {host_snap['banner']}"
+            ox_cd = float(host_snap["cd"] or 0)
+            assert 0 < ox_cd <= 5.0, f"OX auto-next countdown should start from 5s: {host_snap['cd']!r}"
             assert "OX 포인트 순위" in host_snap["rank"], f"host OX rank board missing: {host_snap['rank']}"
             remote_snap = remote.evaluate("""() => ({
               expl: document.querySelector('.rl-ox-explain')?.innerText || '',
@@ -558,7 +561,7 @@ def main():
             ox_rank_text = aud.locator("#audMyRank").inner_text()
             assert "내 OX 포인트" in ox_rank_text and "정답" in ox_rank_text and deck_ans in ox_rank_text and "P" in ox_rank_text, f"OX own points card wrong: {ox_rank_text}"
             host.screenshot(path=str(SHOTS / "host-ox-points.png"))
-            # ⏭️ 자동 다음 문제: 3.5초 후 자동으로 9/10 문제가 3초 카운트다운 없이 바로 시작
+            # ⏭️ 자동 다음 문제: 5초 후 자동으로 9/10 문제가 3초 카운트다운 없이 바로 시작
             host.evaluate("""() => {
               window.__cdShownAfterReveal = false;
               const ov = document.getElementById('countdownOverlay');
@@ -566,7 +569,7 @@ def main():
               mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
               window.__cdObs = mo;
             }""")
-            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('9/10')", timeout=7000)
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('9/10')", timeout=9000)
             assert host.evaluate("() => window.__cdShownAfterReveal") is False, "auto-next 9/10 (2nd+ question) must skip the 3s countdown overlay"
             host.evaluate("() => { if (window.__cdObs) window.__cdObs.disconnect(); }")
             assert host.locator("#countdownOverlay").is_hidden(), "countdown overlay should stay hidden on auto-next"
@@ -575,7 +578,7 @@ def main():
             assert "9/10" in host.locator(".ox-deck-badge").inner_text()
             ox_t2 = host.locator("#gsTimer").inner_text()
             assert ox_t2 in ("10초", "9초", "8초", "7초"), f"auto-next OX timer should start from ~10s: {ox_t2}"
-            print("OK OX auto-next: 3.5초 후 카운트다운 없이 바로 9/10 문제 시작 (host/remote/audience 동기화)")
+            print(f"OK OX auto-next: 5초 대기({ox_cd:.1f}초 남음 배너) 후 카운트다운 없이 바로 9/10 문제 시작 (host/remote/audience 동기화)")
 
             # 🔄 OX 포인트 초기화 버튼 (리모컨) → host·remote 순위 초기화
             remote.click("#rmOxResetPointsBtn")
@@ -693,6 +696,8 @@ def main():
             assert cs_q in host.locator(".chosung-answer-box").inner_text()
             assert "초성 포인트 순위" in host.locator("#gsChosungRankBoard").inner_text()
             host.wait_for_selector(".gs-autonext-banner", timeout=2000)
+            cs_cd = float(host.locator("#gsChosungAutoNext").inner_text() or 0)
+            assert 0 < cs_cd <= 5.0, f"chosung auto-next countdown should start from 5s: {cs_cd}"
             assert remote.locator(".rl-autonext").count() == 1
             aud.wait_for_selector("#audMyRank", timeout=3000)
             cs_rank_text = aud.locator("#audMyRank").inner_text()

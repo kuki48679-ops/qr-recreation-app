@@ -1089,7 +1089,7 @@
           <div class="opb-rows" id="rmOxPointsTopRows"></div>
           <div class="ox-autonext-row">
             <button type="button" class="ox-autonext-toggle" id="rmOxAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
-            <span class="ox-autonext-sub">정답 공개 후 3.5초 뒤 다음 문제로 자동 넘김</span>
+            <span class="ox-autonext-sub">정답 공개 후 5초 뒤 다음 문제로 자동 넘김</span>
           </div>
           <button type="button" class="btn yellow block opb-reset" id="rmOxResetPointsBtn">🔄 OX 포인트 초기화 (새 세트 시작)</button>
           <div class="small muted">정답 <b>+100P</b> · 빠른 정답 보너스 최대 <b>+50P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 세트 끝까지 참여!</div>
@@ -1102,7 +1102,7 @@
           <div class="opb-rows" id="rmChosungPointsTopRows"></div>
           <div class="ox-autonext-row">
             <button type="button" class="ox-autonext-toggle" id="rmChosungAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
-            <span class="ox-autonext-sub">정답 공개 후 3.5초 뒤 다음 문제로 자동 넘김</span>
+            <span class="ox-autonext-sub">정답 공개 후 5초 뒤 다음 문제로 자동 넘김</span>
           </div>
           <button type="button" class="btn yellow block opb-reset" id="rmChosungResetPointsBtn">🔄 초성 포인트 초기화</button>
           <div class="small muted">빠른 정답 순으로 1위 <b>+150P</b> · 2위 <b>+120P</b> · 3위 <b>+100P</b> · 그 외 정답 <b>+80P</b> — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
