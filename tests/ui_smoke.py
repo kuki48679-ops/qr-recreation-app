@@ -558,15 +558,24 @@ def main():
             ox_rank_text = aud.locator("#audMyRank").inner_text()
             assert "내 OX 포인트" in ox_rank_text and "정답" in ox_rank_text and deck_ans in ox_rank_text and "P" in ox_rank_text, f"OX own points card wrong: {ox_rank_text}"
             host.screenshot(path=str(SHOTS / "host-ox-points.png"))
-            # ⏭️ 자동 다음 문제: 3.5초 후 자동으로 9/10 문제가 카운트다운 → 시작
-            host.wait_for_selector("#countdownOverlay", state="visible", timeout=5000)
-            print("OK OX 공개 → ⏭️ 자동 다음 문제 카운트다운 시작")
-            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
-            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('9/10')", timeout=4000)
+            # ⏭️ 자동 다음 문제: 3.5초 후 자동으로 9/10 문제가 3초 카운트다운 없이 바로 시작
+            host.evaluate("""() => {
+              window.__cdShownAfterReveal = false;
+              const ov = document.getElementById('countdownOverlay');
+              const mo = new MutationObserver(() => { if (ov && !ov.classList.contains('hidden')) window.__cdShownAfterReveal = true; });
+              mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+              window.__cdObs = mo;
+            }""")
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('9/10')", timeout=7000)
+            assert host.evaluate("() => window.__cdShownAfterReveal") is False, "auto-next 9/10 (2nd+ question) must skip the 3s countdown overlay"
+            host.evaluate("() => { if (window.__cdObs) window.__cdObs.disconnect(); }")
+            assert host.locator("#countdownOverlay").is_hidden(), "countdown overlay should stay hidden on auto-next"
             aud.wait_for_selector("#btnOxO", timeout=5000)
             remote.wait_for_function("(document.querySelector('#rmMiniStage')?.textContent || '').includes('9/10')", timeout=4000)
             assert "9/10" in host.locator(".ox-deck-badge").inner_text()
-            print("OK OX auto-next: 3.5초 후 자동으로 9/10 문제 시작 (host/remote/audience 동기화)")
+            ox_t2 = host.locator("#gsTimer").inner_text()
+            assert ox_t2 in ("10초", "9초", "8초", "7초"), f"auto-next OX timer should start from ~10s: {ox_t2}"
+            print("OK OX auto-next: 3.5초 후 카운트다운 없이 바로 9/10 문제 시작 (host/remote/audience 동기화)")
 
             # 🔄 OX 포인트 초기화 버튼 (리모컨) → host·remote 순위 초기화
             remote.click("#rmOxResetPointsBtn")

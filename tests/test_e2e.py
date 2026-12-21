@@ -31,6 +31,7 @@ class WSClient:
         self.role = role
         self.pin = pin
         self.st: dict | None = None
+        self.history: list[dict] = []
         self.events: list[dict] = []
         self._pending: dict[str, asyncio.Future] = {}
         self._n = 0
@@ -73,6 +74,12 @@ class WSClient:
                         fut.set_result(msg)
                 elif mtype in ("host:state", "public:state"):
                     self.st = msg
+                    rd = msg.get("round") or {}
+                    self.history.append({
+                        "activeGame": msg.get("activeGame"), "phase": msg.get("phase"),
+                        "deckPos": rd.get("deckPos"), "startedAt": rd.get("startedAt"),
+                        "revealed": rd.get("revealed"), "serverTime": msg.get("serverTime"),
+                    })
                 else:
                     self.events.append(msg)
         except Exception:
@@ -653,9 +660,18 @@ async def run_tests():
             rb2 = await aud_b.rpc("game:action", action={"type": "choice", "choice": "X"})
             rt2 = await aud.rpc("game:action", action={"type": "choice", "choice": "X"})
             assert_true(ra2["ok"] and rb2["ok"] and rt2["ok"], f"everyone must be able to answer round 2 (no elimination): {ra2} {rb2} {rt2}")
-            # 전원 응답 → 자동 종료(650ms)
-            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", timeout=6, label="ox pts r2 auto ended")
-            assert_true(hst["round"]["revealed"] is True, "ox round2 should auto-reveal when all answered")
+            # 전원 응답해도 10초 타이머가 끝까지 진행된 뒤 정답 공개 (조기 공개 없음)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=3, label="ox pts r2 playing snapshot")
+            r2_ends_at = hst["round"]["endsAt"]
+            await asyncio.sleep(1.2)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2 and not s["round"].get("revealed"), timeout=1.5, label="ox pts r2 still playing after everyone answered")
+            t_early = time.monotonic()
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=12, label="ox pts r2 auto ended (full 10s timer)")
+            assert_true(hst["round"]["revealed"] is True, "ox round2 should auto-reveal after the full timer")
+            assert_true(hst["serverTime"] >= r2_ends_at - 150,
+                        f"ox round2 revealed early (before 10s timer ended): serverTime={hst['serverTime']} endsAt={r2_ends_at}")
+            assert_true(time.monotonic() - t_early >= 5.0,
+                        f"ox round2 ended too early after all-answered ({time.monotonic() - t_early:.2f}s left)")
             p2 = hst["round"]["pointsAwarded"]
             assert_true(all(100 <= p2.get(c, 0) <= 150 for c in (client_id, cid_a, cid_b)), f"round2 correct points wrong: {p2}")
             assert_true(hst["oxPoints"][client_id] == g1 + p2[client_id], f"points should accumulate: {hst['oxPoints']} vs {g1}+{p2[client_id]}")
@@ -679,7 +695,13 @@ async def run_tests():
             r3b = await aud_b.rpc("game:action", action={"type": "choice", "choice": "O"})
             r3t = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
             assert_true(r3a["ok"] and r3b["ok"] and r3t["ok"], f"ox r3 answers failed: {r3a} {r3b} {r3t}")
-            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", timeout=6, label="ox pts r3 ended")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1 and not s["round"].get("revealed"), timeout=2, label="ox pts r3 playing snapshot")
+            r3_ends_at = hst["round"]["endsAt"]
+            await asyncio.sleep(1.0)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and not s["round"].get("revealed"), timeout=1.5, label="ox pts r3 still playing after everyone answered")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=12, label="ox pts r3 ended (full 10s timer)")
+            assert_true(hst["serverTime"] >= r3_ends_at - 150,
+                        f"ox round3 revealed early (before 10s timer ended): serverTime={hst['serverTime']} endsAt={r3_ends_at}")
             p3 = hst["round"]["pointsAwarded"]
             assert_true(p3.get(cid_a) == 0 and 100 <= p3.get(cid_b, 0) <= 150 and 100 <= p3.get(client_id, 0) <= 150, f"round3 points wrong: {p3}")
             assert_true(hst["oxPoints"][cid_a] == 0 and hst["oxPoints"][cid_b] == p3[cid_b] and hst["oxPoints"][client_id] == p3[client_id],
@@ -758,6 +780,10 @@ async def run_tests():
                     "category": "🤪 넌센스", "level": "하", "deckPos": 1, "deckTotal": 3, "deck": deck3}
         r = await remote.rpc("game:start", game="ox", config=base_cfg)
         assert_true(r["ok"], r)
+        # 1번 문제(수동 시작)는 기존처럼 3초 카운트다운 유지
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "countdown" and s["round"].get("deckPos") == 1, timeout=3, label="ox adv r1 countdown")
+        cd_rem = hst["countdownEndsAt"] - hst["serverTime"]
+        assert_true(0 < cd_rem <= 3000, f"first OX question should keep 3s countdown: remaining={cd_rem}")
         hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing", timeout=6, label="ox adv r1 playing")
         rd = hst["round"]
         assert_true(rd["duration"] == 10 and abs((rd["endsAt"] - rd["startedAt"]) - 10000) < 50,
@@ -772,20 +798,30 @@ async def run_tests():
         rd = hst["round"]
         assert_true(rd["autoNextAt"] and rd["autoNextAt"] - hst["serverTime"] > 0 and rd["setComplete"] is False,
                     f"ox autoNextAt should be scheduled after reveal: {rd.get('autoNextAt')} srv={hst['serverTime']}")
-        # 3.5초 뒤 자동으로 다음 문제(2/3)가 카운트다운 → 시작
-        await host.wait_state(lambda s: s["phase"] == "countdown" and s["round"].get("deckPos") == 2, timeout=6, label="ox auto-next countdown deckPos 2")
-        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=6, label="ox auto-next playing deckPos 2")
+        # 3.5초 뒤 자동으로 다음 문제(2/3)가 3초 카운트다운 없이 바로 시작
+        mark = len(host.history)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=6, label="ox auto-next playing deckPos 2 (no countdown)")
         rd = hst["round"]
+        cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "ox" and e["phase"] == "countdown" and e.get("deckPos") == 2]
+        assert_true(not cd_entries, f"auto-next 2nd OX question must skip the 3s countdown: {cd_entries}")
+        assert_true(0 <= hst["serverTime"] - rd["startedAt"] < 1500,
+                    f"auto-next 2nd OX question should start immediately (no 3s countdown delay): lag={hst['serverTime'] - rd['startedAt']}ms")
         assert_true(rd["question"] == deck3[1]["q"] and rd["answer"] == "X" and rd["explain"] == "중 해설" and rd["level"] == "중",
                     f"auto-next question wrong: {rd.get('question')} / {rd.get('answer')} / {rd.get('level')}")
         assert_true(rd["duration"] == 10 and rd["autoNext"] is True, f"auto-next round should keep 10s & autoNext: {rd.get('duration')}")
+        assert_true(abs((rd["endsAt"] - rd["startedAt"]) - 10000) < 50, f"auto-next round should run a full 10s: {rd['endsAt'] - rd['startedAt']}")
         r = await aud.rpc("game:action", action={"type": "choice", "choice": "X"})
         assert_true(r["ok"], r)
         await remote.rpc("game:control", action="finish")
         hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=3, label="ox adv r2 ended")
         assert_true(hst["round"]["autoNextAt"] and hst["round"]["setComplete"] is False, "ox r2 should schedule autoNext")
-        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, timeout=11, label="ox auto-next playing deckPos 3")
+        mark = len(host.history)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, timeout=11, label="ox auto-next playing deckPos 3 (no countdown)")
         rd = hst["round"]
+        cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "ox" and e["phase"] == "countdown" and e.get("deckPos") == 3]
+        assert_true(not cd_entries, f"auto-next 3rd OX question must skip the 3s countdown: {cd_entries}")
+        assert_true(0 <= hst["serverTime"] - rd["startedAt"] < 1500,
+                    f"auto-next 3rd OX question should start immediately: lag={hst['serverTime'] - rd['startedAt']}ms")
         assert_true(rd["question"] == deck3[2]["q"] and rd["level"] == "상" and rd["deckTotal"] == 3, f"auto-next 3rd question wrong: {rd.get('question')}")
         # 마지막 문제(3/3): 정답 → 공개 → setComplete & 최종 1~5등 요약, 더 이상 자동 넘김 없음
         r = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
@@ -867,6 +903,8 @@ async def run_tests():
                       "deckPos": 1, "deckTotal": 2, "deck": cs_deck}
             r = await remote.rpc("game:start", game="chosung", config=cs_cfg)
             assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "countdown" and s["round"].get("deckPos") == 1, timeout=3, label="cs r1 countdown")
+            assert_true(0 < hst["countdownEndsAt"] - hst["serverTime"] <= 3000, "first chosung question should keep 3s countdown")
             hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing", timeout=6, label="cs r1 playing")
             rd = hst["round"]
             assert_true(rd["duration"] == 15 and abs((rd["endsAt"] - rd["startedAt"]) - 15000) < 50, f"chosung default duration should be 15s: {rd.get('duration')}")
@@ -892,9 +930,14 @@ async def run_tests():
             assert_true(rk[0]["clientId"] == client_id and rk[0]["points"] == 150 and rk[1]["clientId"] == cid_ca and rk[1]["points"] == 120,
                         f"chosung ranking wrong: {rk[:3]}")
             assert_true(rd["autoNextAt"] and rd["setComplete"] is False, "chosung r1 should schedule autoNext")
-            # 자동 다음 문제(2/2) → 카운트다운 후 시작
-            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=11, label="cs auto-next playing deckPos 2")
+            # 자동 다음 문제(2/2) → 3초 카운트다운 없이 바로 시작 (OX 와 동일)
+            mark = len(host.history)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=11, label="cs auto-next playing deckPos 2 (no countdown)")
             rd = hst["round"]
+            cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "chosung" and e["phase"] == "countdown" and e.get("deckPos") == 2]
+            assert_true(not cd_entries, f"chosung auto-next 2nd question must skip the 3s countdown: {cd_entries}")
+            assert_true(0 <= hst["serverTime"] - rd["startedAt"] < 1500,
+                        f"chosung auto-next 2nd question should start immediately: lag={hst['serverTime'] - rd['startedAt']}ms")
             assert_true(rd["chosung"] == "ㅎㄹㅇ" and rd["hint"] == "산속의 맹수" and rd["level"] == "중" and rd["answer"] == "호랑이",
                         f"chosung auto-next question wrong: {rd.get('chosung')} {rd.get('hint')} {rd.get('level')}")
             r = await aud.rpc("game:action", action={"type": "submit", "text": "호랑이"})

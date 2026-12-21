@@ -1387,8 +1387,6 @@ class Hub:
                     choice = correct_choice if plan[cid].get("ox_correct") else wrong_choice
                     r["answers"][cid] = {"choice": choice, "at": now}
                     changed = True
-                    if all(a in r["answers"] for a in r.get("active_ids", [])):
-                        self.set_timer("main", 650, lambda rr=r: self.reveal_ox(rr))
 
         elif key == "chosung":
             wc_new = TOP_RESULTS_N
@@ -1574,21 +1572,26 @@ class Hub:
             out.append(p)
         return out
 
-    def clear_round_and_phase_playing(self, key: str, r: dict, now: int) -> None:
-        # `now` is the scheduled round start time (3 seconds from the host's click).
+    def clear_round_and_phase_playing(self, key: str, r: dict, now: int, skip_countdown: bool = False) -> None:
+        # `now` is the scheduled round start time (3 seconds from the host's click),
+        # or the current time when `skip_countdown` is True (auto-advanced next question).
         self.active_game = key
-        self.phase = "countdown"
         self.round = r
         r["_token"] = uuid.uuid4().hex
+        r["started_at"] = now
+        if skip_countdown:
+            # ⏭️ 자동 다음 문제(2번째 문제부터)는 3초 카운트다운 없이 바로 playing 으로 진입
+            r["countdown_started_at"] = None
+            r["countdown_ends_at"] = None
+            self.phase = "playing"
+            self.enter_playing(r)
+            return
+        self.phase = "countdown"
         r["countdown_started_at"] = now - COUNTDOWN_MS
         r["countdown_ends_at"] = now
-        r["started_at"] = now
         self.set_timer("launch", COUNTDOWN_MS, lambda: self.launch_round(r), broadcast=False)
 
-    def launch_round(self, r: dict) -> None:
-        if self.round is not r or self.phase != "countdown":
-            return
-        self.phase = "playing"
+    def enter_playing(self, r: dict) -> None:
         r["playing_started_at"] = now_ms()
         key = r["key"]
         if key == "stroop":
@@ -1601,6 +1604,12 @@ class Hub:
             self.set_interval("tick", 160, lambda: self.kart_tick(r))
         self.queue_broadcast()
         asyncio.create_task(self.emit_sfx("start"))
+
+    def launch_round(self, r: dict) -> None:
+        if self.round is not r or self.phase != "countdown":
+            return
+        self.phase = "playing"
+        self.enter_playing(r)
 
     def begin_finish(self, r: dict, summary: str = "") -> bool:
         if self.round is not r or self.phase != "playing":
@@ -1696,12 +1705,14 @@ class Hub:
             return {"ok": False, "message": "먼저 관객이 QR로 입장해야 시작할 수 있어요."}
         return self.start_game(game, cfg if isinstance(cfg, dict) else {})
 
-    def start_game(self, game: str, cfg: dict) -> dict:
+    def start_game(self, game: str, cfg: dict, skip_countdown: bool = False) -> dict:
         self.clear_timers()
-        # Every round starts with a synchronized 3-2-1 countdown. All round times
-        # (started_at/ends_at) are based on `now`, the moment the round goes live.
+        # Every round starts with a synchronized 3-2-1 countdown, except auto-advanced
+        # follow-up questions (skip_countdown=True), which go straight into `playing`.
+        # All round times (started_at/ends_at) are based on `now`, the moment the round goes live.
         click_now = now_ms()
-        now = click_now + COUNTDOWN_MS
+        delay_ms = 0 if skip_countdown else COUNTDOWN_MS
+        now = click_now + delay_ms
         self.active_game = game
         active_ids = self.connected_ids()
         wc = self.config["winner_count"]
@@ -1717,8 +1728,8 @@ class Hub:
                 "ends_at": now + duration * 1000, "counts": {cid: 0 for cid in active_ids},
                 "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.finish_clicker(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_clicker(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1764,8 +1775,8 @@ class Hub:
                 "started_at": now, "ends_at": now + duration * 1000,
                 "revealed": False, "answers": {}, "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.reveal_ox(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.reveal_ox(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1812,8 +1823,8 @@ class Hub:
                 "revealed": False, "correct_order": [], "submissions": {},
                 "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.finish_chosung(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_chosung(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1837,11 +1848,11 @@ class Hub:
                 "reveal_times": reveal_times, "duration": duration,
                 "started_at": now, "ends_at": now + duration, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
             # Broadcast when each winning ball is revealed, then finish after a short celebration tail.
             for i, rel in enumerate(reveal_times):
-                self.set_timer(f"reveal{i}", COUNTDOWN_MS + rel, lambda: None)
-            self.set_timer("main", COUNTDOWN_MS + duration + 30, lambda: self.finish_lucky(r))
+                self.set_timer(f"reveal{i}", delay_ms + rel, lambda: None)
+            self.set_timer("main", delay_ms + duration + 30, lambda: self.finish_lucky(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1860,8 +1871,8 @@ class Hub:
                 "pressure": pressure, "pumps": {cid: 0 for cid in active_ids},
                 "active_ids": active_ids, "popped": False, "end_reason": None, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.finish_balloon(r, "time"))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_balloon(r, "time"))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1872,8 +1883,8 @@ class Hub:
                 "target_ms": 10000, "deadline_at": now + 17000,
                 "stops": {}, "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + 17000 + 30, lambda: self.finish_reaction(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + 17000 + 30, lambda: self.finish_reaction(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1896,8 +1907,8 @@ class Hub:
                 },
                 "finish_order": [], "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + 25000 + 30, lambda: self.finish_stroop(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + 25000 + 30, lambda: self.finish_stroop(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1929,8 +1940,8 @@ class Hub:
                 "duration": duration, "racers": racers,
                 "chosen": [p["client_id"] for p in win_players], "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration + 30, lambda: self.finish_race(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration + 30, lambda: self.finish_race(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1943,8 +1954,8 @@ class Hub:
                 "energy": {cid: 0.0 for cid in active_ids},
                 "last_at": {}, "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.finish_dog(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_dog(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1967,8 +1978,8 @@ class Hub:
                 "active_ids": active_ids, "segments": segments, "last_tick": now,
                 "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.finish_kart(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_kart(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1981,8 +1992,8 @@ class Hub:
                 "scores": {cid: 0 for cid in active_ids},
                 "shots": [], "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + 20000 + 30, lambda: self.finish_snowball(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + 20000 + 30, lambda: self.finish_snowball(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -1993,8 +2004,8 @@ class Hub:
                 "players": {cid: self.new_bowling_player() for cid in active_ids},
                 "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + 45000 + 30, lambda: self.finish_bowling(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + 45000 + 30, lambda: self.finish_bowling(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -2013,8 +2024,8 @@ class Hub:
                 "fallback": {cid: 30.0 for cid in active_ids},
                 "last_at": {}, "active_ids": active_ids, "winners": [],
             }
-            self.clear_round_and_phase_playing(game, r, now)
-            self.set_timer("main", COUNTDOWN_MS + duration * 1000 + 30, lambda: self.finish_decibel(r))
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_decibel(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -2051,7 +2062,8 @@ class Hub:
             "duration": r.get("duration", 10),
             "deck": r.get("deck") or [],
         }
-        res = self.start_game("ox", cfg)
+        # ⏭️ 자동 다음 문제(2번째 문제부터)는 3초 카운트다운을 건너뛰고 바로 시작
+        res = self.start_game("ox", cfg, skip_countdown=True)
         if not res.get("ok"):
             self.queue_broadcast()
 
@@ -2142,7 +2154,8 @@ class Hub:
             "duration": r.get("duration", 15),
             "deck": r.get("deck") or [],
         }
-        res = self.start_game("chosung", cfg)
+        # ⏭️ 자동 다음 문제(2번째 문제부터)는 3초 카운트다운을 건너뛰고 바로 시작 (OX 와 동일)
+        res = self.start_game("chosung", cfg, skip_countdown=True)
         if not res.get("ok"):
             self.queue_broadcast()
 
@@ -2767,8 +2780,7 @@ class Hub:
             if choice not in ("O", "X"):
                 return {"ok": False, "message": "O 또는 X를 선택해 주세요."}
             r["answers"][cid] = {"choice": choice, "at": now}
-            if all(a in r["answers"] for a in r.get("active_ids", [])):
-                self.set_timer("main", 650, lambda: self.reveal_ox(r))
+            # ⏱️ 전원이 답해도 타이머를 끝까지 진행한 뒤 정답 공개 (조기 공개 없음; 호스트 수동 공개/종료는 가능)
             self.queue_broadcast()
             return {"ok": True, "choice": choice}
 
