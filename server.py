@@ -505,6 +505,7 @@ class Hub:
                 answers = r.get("answers", {})
                 ans = r.get("answer")
                 pts = r.get("points_awarded", {}) or {}
+                started_at = r.get("started_at") or 0
                 cids = pool(answers.keys())
                 correct_ids = sorted(
                     [cid for cid in cids if cid in answers and answers[cid].get("choice") == ans],
@@ -521,7 +522,9 @@ class Hub:
                     if cid in correct_ids:
                         ch = answers[cid].get("choice")
                         order_no = correct_ids.index(cid) + 1
-                        rows.append(make_row(cid, i + 1, f"정답 · {ch} · {order_no}번째 정답 · +{gain}P", choice=ch, correct=True, order=order_no, points=gain))
+                        sec = max(0.0, (float(answers[cid].get("at", started_at)) - float(started_at)) / 1000.0) if started_at else 0.0
+                        rows.append(make_row(cid, i + 1, f"정답 · {ch} · {order_no}번째 정답 · {sec:.1f}초 · +{gain}P",
+                                              choice=ch, correct=True, order=order_no, responseSec=round(sec, 2), points=gain))
                     elif cid in answers:
                         ch = answers[cid].get("choice")
                         rows.append(make_row(cid, i + 1, f"오답 · {ch} · +0P", choice=ch, correct=False, points=0))
@@ -540,11 +543,14 @@ class Hub:
                 )
                 none_ids = sorted([cid for cid in cids if cid not in subs], key=lambda cid: (joined(cid), cid))
                 rows = []
+                c_started = r.get("started_at") or 0
                 for i, cid in enumerate(correct_order + wrong_ids + none_ids):
                     gain = int(pts.get(cid, 0))
                     if cid in correct_order:
                         order_no = correct_order.index(cid) + 1
-                        rows.append(make_row(cid, i + 1, f"정답 · {order_no}번째 정답 · +{gain}P", correct=True, order=order_no, submitted=True, points=gain))
+                        csec = max(0.0, (float(subs[cid].get("at", c_started)) - float(c_started)) / 1000.0) if c_started else 0.0
+                        rows.append(make_row(cid, i + 1, f"정답 · {order_no}번째 정답 · {csec:.1f}초 · +{gain}P",
+                                              correct=True, order=order_no, responseSec=round(csec, 2), submitted=True, points=gain))
                     elif cid in subs:
                         rows.append(make_row(cid, i + 1, f"오답 · {str(subs[cid].get('text', ''))[:18]} · +0P", correct=False, submitted=True, points=0))
                     else:
@@ -700,16 +706,22 @@ class Hub:
             for ans in r["answers"].values():
                 counts[ans["choice"]] = counts.get(ans["choice"], 0) + 1
             awarded_pts = r.get("points_awarded", {}) or {}
+            order_rows = r.get("correct_order_rows", []) or []
+            order_map = {row["clientId"]: row for row in order_rows}
             answers = {
                 cid: {
                     "choice": a["choice"],
                     "correct": (a["choice"] == r["answer"]) if r["revealed"] else None,
                     **({"points": int(awarded_pts.get(cid, 0))} if r["revealed"] else {}),
+                    **({"order": order_map[cid]["order"], "responseMs": order_map[cid]["responseMs"]}
+                       if (r["revealed"] and cid in order_map) else {}),
                 }
                 for cid, a in r["answers"].items()
             }
             return {
                 "key": key, "question": r["question"],
+                "correctOrder": (order_rows if r["revealed"] else []),
+                "deck": (r.get("deck") or []) if host else [],
                 "answer": r["answer"] if (r["revealed"] or host) else None,
                 "explain": r.get("explain", "") if (r["revealed"] or host) else None,
                 "category": r.get("category", ""),
@@ -733,9 +745,17 @@ class Hub:
             }
         if key == "chosung":
             c_pts = r.get("points_awarded", {}) or {}
+            c_order_rows = []
+            for i, cid in enumerate(r.get("correct_order", []) or []):
+                sub = r["submissions"].get(cid) or {}
+                resp = max(0.0, (float(sub.get("at", r["started_at"])) - float(r["started_at"])) / 1000.0)
+                c_order_rows.append({"clientId": cid, "order": i + 1, "responseMs": int(round(resp * 1000)),
+                                     "points": int(c_pts.get(cid, 0))})
             return {
                 "key": key, "chosung": r["chosung"], "hint": r["hint"],
                 "answer": r["answer"] if (r["revealed"] or host) else None,
+                "correctOrder": (c_order_rows if r["revealed"] else []),
+                "deck": (r.get("deck") or []) if host else [],
                 "category": r.get("category", ""),
                 "level": r.get("level", ""),
                 "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
@@ -2143,41 +2163,51 @@ class Hub:
         r["revealed"] = True
         correct = [(cid, a) for cid, a in r["answers"].items() if a["choice"] == r["answer"] and cid in self.players]
         correct.sort(key=lambda item: item[1]["at"])  # stable: 같은 ms 동시 도착이면 먼저 처리(도착)된 순서 유지
+        duration_ms = max(1, int(r["ends_at"] - r["started_at"]))
+
+        # ⭕❌ OX 포인트 모드 (탈락 없음): 먼저 정답을 누른 순서대로 차등 지급 — 초성 퀴즈와 동일
+        # 1번째 정답 +150P · 2번째 정답 +120P · 3번째 정답 +100P · 4번째 이후 정답 +80P · 오답/미응답 0P
+        speed_table = [150, 120, 100]
+        correct_order_rows: list[dict] = []
+        for rank_idx, (cid, a) in enumerate(correct):
+            gain = speed_table[rank_idx] if rank_idx < len(speed_table) else 80
+            resp_ms = int(round(clamp(float(a["at"] - r["started_at"]), 0.0, float(duration_ms))))
+            correct_order_rows.append({
+                "clientId": cid, "name": (self.players.get(cid) or {}).get("name", ""),
+                "order": rank_idx + 1, "responseMs": resp_ms, "points": gain,
+            })
         entries = []
-        for cid, a in correct[: TOP_RESULTS_N]:
+        for row in correct_order_rows[: TOP_RESULTS_N]:
+            cid = row["clientId"]
             entries.append({
-                "client_id": cid, "choice": a["choice"], "correct": True,
+                "client_id": cid, "choice": r["answer"], "correct": True,
+                "order": row["order"], "responseMs": row["responseMs"], "points": row["points"],
             })
         awarded = self.award(r, entries, track_drawn=False)
         r["correct_count"] = len(correct)
+        r["correct_order_rows"] = correct_order_rows
 
-        # ⭕❌ OX 포인트 모드 (탈락 없음): 정답자 전원에게 기본 100P + 빠른 정답 보너스 최대 50P.
-        # 오답·미응답은 0P이며, 다음 문제에도 그대로 참여할 수 있습니다.
-        duration_ms = max(1, int(r["ends_at"] - r["started_at"]))
         candidates = [cid for cid in r.get("active_ids", []) if cid in self.players]
         for cid in r["answers"]:
             if cid in self.players and cid not in candidates:
                 candidates.append(cid)
-        points_awarded: dict[str, int] = {}
-        for cid in candidates:
-            a = r["answers"].get(cid)
-            gain = 0
-            if a and a["choice"] == r["answer"]:
-                elapsed = clamp(float(a["at"] - r["started_at"]), 0.0, float(duration_ms))
-                speed_bonus = int(round(50 * max(0.0, 1.0 - elapsed / duration_ms)))
-                gain = 100 + speed_bonus
-                self.ox_points[cid] = int(self.ox_points.get(cid, 0)) + gain
-                self.ox_correct_counts[cid] = int(self.ox_correct_counts.get(cid, 0)) + 1
+        points_awarded: dict[str, int] = {cid: 0 for cid in candidates}
+        for row in correct_order_rows:
+            cid = row["clientId"]
+            gain = int(row["points"])
             points_awarded[cid] = gain
+            self.ox_points[cid] = int(self.ox_points.get(cid, 0)) + gain
+            self.ox_correct_counts[cid] = int(self.ox_correct_counts.get(cid, 0)) + 1
         r["points_awarded"] = points_awarded
         self.ox_rounds_played += 1
         top_gain = max(points_awarded.values(), default=0)
 
+        first = correct_order_rows[0] if correct_order_rows else None
         if not correct:
             summary = f"정답은 {r['answer']}! 아쉽게도 정답자가 없어요. 다음 문제에서 만회해요! 💪"
-        elif awarded:
-            summary = (f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 이번 문제 최고 +{top_gain}P"
-                       f" · 가장 빠른 정답자 {awarded[0]['name']}님 1등!")
+        elif first:
+            summary = (f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 먼저 누른 {first['name']}님 1번째 정답 +{first['points']}P"
+                       f" ({first['responseMs'] / 1000:.1f}초)")
         else:
             summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 이번 문제 최고 +{top_gain}P"
         explain = r.get("explain") or ""

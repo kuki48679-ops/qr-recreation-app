@@ -34,6 +34,7 @@
   function resetRoundLocal() {
     local.clickCount = 0;
     local.oxChoice = null;
+    local.oxRoundKey = null;
     local.chosungBusy = false; local.chosungResult = null;
     local.reactionStopped = false;
     local.stroopChallenge = null; local.stroopLocked = false; local.stroopFinished = false;
@@ -281,6 +282,16 @@
     } else if (!started) {
       lastStartedAt = null;
     }
+    // ⭕❌ OX: 자동 다음 문제(ended → playing, 카운트다운 생략)로 바로 넘어가도 이전 문제의 선택 잠금이 남지 않도록
+    // 라운드 시작 시각 기준으로 한 번 더 확인해 초기화한다.
+    if (st.activeGame === "ox" && st.phase === "playing" && st.round && !st.round.preview) {
+      const roundKey = st.round.startedAt || 0;
+      const myAns = (st.round.answers || {})[clientId];
+      if (local.oxRoundKey !== roundKey) {
+        local.oxRoundKey = roundKey;
+        if (!myAns) local.oxChoice = null;
+      }
+    }
 
     const ctxKey = [st.activeGame || "lobby", st.phase, started || 0].join("|");
     if (ctxKey !== currentCtxKey) {
@@ -439,19 +450,19 @@
       const myPts = Number(((st.oxPoints || {})[mine]) || 0);
       const myRankRow = (st.oxRanking || []).find(function (x) { return x.clientId === mine; });
       return `${ctrlHead(g, autoTimer(r))}
-        ${(r.category || r.deckPos || r.level) ? `<div class="ox-meta" style="margin-bottom:2px">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : ""}
-        <div class="aud-ox-points-bar" id="audOxPointsBar">
-          <span class="aop-pts">🏆 내 OX 포인트 <b id="audOxMyPoints">${myPts}</b> P</span>
-          <span class="aop-rank">현재 <b id="audOxMyRank">${myRankRow ? myRankRow.rank : "-"}</b>위 <small>/ ${(st.players || []).length}명</small></span>
-        </div>
-        <div class="ctrl-wait-title" style="font-size:21px;line-height:1.35;margin:2px 0 4px">${escapeHtml(r.question)}</div>
+        ${(r.category || r.deckPos || r.level) ? `<div class="ox-meta aud-ox-meta" style="margin-bottom:2px">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : ""}
+        <div class="aud-ox-question" id="audOxQuestion">${escapeHtml(r.question)}</div>
         <div class="ox-buttons">
           <button type="button" class="ox-btn o" id="btnOxO" data-choice="O"><span>⭕</span><span class="ob-count" id="oxCountO">0명</span></button>
           <button type="button" class="ox-btn x" id="btnOxX" data-choice="X"><span>❌</span><span class="ob-count" id="oxCountX">0명</span></button>
         </div>
         <div id="audOxMsg" class="ox-result-tag">빠르게 O 또는 X를 선택하세요!</div>
-        <div id="audOxExplain" class="ox-explain-box hidden" style="width:100%;margin-top:8px;font-size:13px;padding:8px 10px"></div>
-        <div class="aud-ox-point-rule">정답 <b>+100P</b> · 빠른 정답 보너스 최대 <b>+50P</b> · 오답/미응답 0P · ⏭️ 자동 넘김 ${st.oxAutoNext ? "ON" : "OFF"}</div>`;
+        <div class="aud-ox-points-bar" id="audOxPointsBar">
+          <span class="aop-pts">🏆 내 OX 포인트 <b id="audOxMyPoints">${myPts}</b> P</span>
+          <span class="aop-rank">현재 <b id="audOxMyRank">${myRankRow ? myRankRow.rank : "-"}</b>위 <small>/ ${(st.players || []).length}명</small></span>
+        </div>
+        <div id="audOxExplain" class="ox-explain-box hidden" style="width:100%;margin-top:6px;font-size:13px;padding:8px 10px"></div>
+        <div class="aud-ox-point-rule">먼저 누른 순서대로 1번째 <b>+150P</b> · 2번째 <b>+120P</b> · 3번째 <b>+100P</b> · 4번째 이후 <b>+80P</b> · 오답/미응답 0P · ⏭️ 자동 넘김 ${st.oxAutoNext ? "ON" : "OFF"}</div>`;
     }
 
     if (key === "chosung") {
@@ -665,27 +676,31 @@
       const setDone = !!r.setComplete || (total > 0 && pos >= total);
       const ranking = (st.oxRanking || []).slice(0, 5);
       const gains = r.pointsAwarded || {};
-      body += `<div class="aud-ox-ranking-card">
-        <div class="aorc-title">🏆 OX 포인트 순위 ${setDone ? "· 최종" : "TOP 5"}</div>
+      const oxOrd = {};
+      (r.correctOrder || []).forEach(function (o) { oxOrd[o.clientId] = o; });
+      body += `<div class="aud-ox-ranking-card ${setDone ? "final" : ""}">
+        <div class="aorc-title">${setDone ? `🏆 OX 최종 1~5등 <small>· ${total || (r.deckTotal || 10)}문제 세트 완료</small>` : "🏆 OX 포인트 순위 · TOP 5"}</div>
         ${ranking.map(function (q, i) {
           const g = Number(gains[q.clientId] || 0);
+          const o = oxOrd[q.clientId];
           return `<div class="aorc-row ${i === 0 ? "top" : ""} ${q.clientId === clientId ? "me" : ""}">
-            <span class="aorc-rank">${i + 1}</span>
+            <span class="aorc-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
             <span class="aorc-name">${escapeHtml(q.name)}${q.clientId === clientId ? " (나)" : ""}</span>
+            ${o ? `<span class="aorc-order">${o.order}번째 · ${(Number(o.responseMs || 0) / 1000).toFixed(1)}초</span>` : ""}
             ${g > 0 ? `<span class="aorc-gain">+${g}P</span>` : ""}
             <b class="aorc-pts">${Number(q.points || 0)}P</b>
           </div>`;
         }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
       </div>`;
-      if (setDone) body += `<div class="aud-ox-setdone">🏁 ${total || (r.deckTotal || 10)}문제 세트 완료! 🏆 OX 최종 1~5등 — 새 세트는 호스트가 <b>🔄 OX 포인트 초기화</b> 후 시작해요.</div>`;
+      if (setDone) body += `<div class="aud-ox-setdone">🏁 ${total || (r.deckTotal || 10)}문제 세트 완료! 🏆 OX 최종 1~5등 — 새 세트는 호스트가 <b>🔄 새 세트 시작</b>으로 이어서 시작해요.</div>`;
       if (r.autoNextAt) body += `<div class="aud-ox-autonext-box">⏭️ 자동 다음 문제 <b id="audOxAutoNext" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
-      if (winners.length) {
+      if (winners.length && !setDone) {
         body += `<div class="winners-mobile-list">${winners.map(function (w, i) {
           const g2 = Number(gains[w.clientId] || 0);
           return `<div class="winner-mobile-row ${i === 0 ? "top" : ""} ${w.clientId === clientId ? "me" : ""}">
-            <span class="wmr-rank">${i + 1}</span>
+            <span class="wmr-rank">${w.order || (i + 1)}</span>
             <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
-            <span class="wmr-extra">정답 ${w.choice || ""}${g2 > 0 ? " · +" + g2 + "P" : ""}</span>
+            <span class="wmr-extra">정답 ${w.choice || ""}${w.responseMs != null ? ` · ${(Number(w.responseMs) / 1000).toFixed(1)}초` : ""}${g2 > 0 ? " · +" + g2 + "P" : ""}</span>
           </div>`;
         }).join("")}</div>`;
       }
@@ -694,22 +709,26 @@
       const setDone = !!r.setComplete || (total > 0 && pos >= total);
       const ranking = (st.chosungRanking || []).slice(0, 5);
       const gains = r.pointsAwarded || {};
-      body += `<div class="aud-ox-ranking-card cs-ranking-card">
-        <div class="aorc-title">🏆 초성 포인트 순위 ${setDone ? "· 최종" : "TOP 5"}</div>
+      const csOrd = {};
+      (r.correctOrder || []).forEach(function (o) { csOrd[o.clientId] = o; });
+      body += `<div class="aud-ox-ranking-card cs-ranking-card ${setDone ? "final" : ""}">
+        <div class="aorc-title">${setDone ? `🏆 초성 최종 1~5등 <small>· ${total || (r.deckTotal || 10)}문제 세트 완료</small>` : "🏆 초성 포인트 순위 · TOP 5"}</div>
         ${ranking.map(function (q, i) {
           const g = Number(gains[q.clientId] || 0);
+          const o = csOrd[q.clientId];
           return `<div class="aorc-row ${i === 0 ? "top" : ""} ${q.clientId === clientId ? "me" : ""}">
-            <span class="aorc-rank">${i + 1}</span>
+            <span class="aorc-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
             <span class="aorc-name">${escapeHtml(q.name)}${q.clientId === clientId ? " (나)" : ""}</span>
+            ${o ? `<span class="aorc-order">${o.order}번째 · ${(Number(o.responseMs || 0) / 1000).toFixed(1)}초</span>` : ""}
             ${g > 0 ? `<span class="aorc-gain">+${g}P</span>` : ""}
             <b class="aorc-pts">${Number(q.points || 0)}P</b>
           </div>`;
         }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
       </div>`;
-      if (setDone) body += `<div class="aud-ox-setdone">🏁 ${total || (r.deckTotal || 10)}문제 세트 완료! 🏆 초성 최종 1~5등 — 새 세트는 호스트가 <b>🔄 초성 포인트 초기화</b> 후 시작해요.</div>`;
+      if (setDone) body += `<div class="aud-ox-setdone">🏁 ${total || (r.deckTotal || 10)}문제 세트 완료! 🏆 초성 최종 1~5등 — 새 세트는 호스트가 <b>🔄 새 세트 시작</b>으로 이어서 시작해요.</div>`;
       if (r.autoNextAt) body += `<div class="aud-ox-autonext-box">⏭️ 자동 다음 문제 <b id="audOxAutoNext" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
       const mySubs = (r.standings || []).filter(function (x) { return x.correct === true; });
-      if (mySubs.length) {
+      if (mySubs.length && !setDone) {
         body += `<div class="winners-mobile-list">${mySubs.map(function (w) {
           const g2 = Number(gains[w.clientId] || 0);
           return `<div class="winner-mobile-row top ${w.clientId === clientId ? "me" : ""}">
@@ -786,12 +805,15 @@
       const myRow = (r.standings || []).find(function (x) { return x.clientId === clientId; });
       const extra = myRow ? myRow.extra : "";
       let kicker, cls = "";
-      if (ans && ans.correct === true) { kicker = `🎉 정답! +${gained} P 획득!`; cls = "first"; }
+      if (ans && ans.correct === true) {
+        kicker = `🎉 정답! +${gained} P 획득!${ans.order ? ` · ${ans.order}번째 · ${(Number(ans.responseMs || 0) / 1000).toFixed(1)}초` : ""}`;
+        cls = "first";
+      }
       else if (!ans) { kicker = "⌛ 미응답 · +0 P — 다음 문제에서 만회해요!"; }
       else { kicker = "❌ 오답 · +0 P — 다음 문제에서 만회해요!"; }
       return `<div class="my-rank-card ox-points-card ${cls}" id="audMyRank">
         <div class="mrc-kicker">${kicker}</div>
-        <div class="mrc-rank">🏆 내 OX 포인트: <b>${totalPts} P</b> · <b>${rank}위</b> <span>/ ${totalN}명 중</span></div>
+        <div class="mrc-rank">🏆 내 OX 포인트: <b>${totalPts} P</b> · ${r.setComplete ? "최종 " : ""}<b>${rank}위</b> <span>/ ${totalN}명 중</span></div>
         ${extra ? `<div class="mrc-record">${escapeHtml(extra)}</div>` : ""}
       </div>`;
     }
@@ -810,7 +832,7 @@
       else { kicker = "⌛ 미제출 · +0 P — 다음 문제에서 만회해요!"; }
       return `<div class="my-rank-card ox-points-card ${cls}" id="audMyRank">
         <div class="mrc-kicker">${kicker}</div>
-        <div class="mrc-rank">🏆 내 초성 포인트: <b>${totalPts} P</b> · <b>${rank}위</b> <span>/ ${totalN}명 중</span></div>
+        <div class="mrc-rank">🏆 내 초성 포인트: <b>${totalPts} P</b> · ${r.setComplete ? "최종 " : ""}<b>${rank}위</b> <span>/ ${totalN}명 중</span></div>
         ${extra ? `<div class="mrc-record">${escapeHtml(extra)}</div>` : ""}
       </div>`;
     }
@@ -1053,7 +1075,11 @@
     setText("oxCountX", ((r.counts && r.counts.X) || 0) + "명");
     const msg = document.getElementById("audOxMsg");
     if (msg) {
-      if (r.revealed) { msg.textContent = `정답은 ${r.answer}!`; msg.style.color = "var(--green)"; }
+      if (r.revealed) {
+        const orderTxt = mine && mine.order ? ` · ${mine.order}번째 정답 · ${(Number(mine.responseMs || 0) / 1000).toFixed(1)}초` : "";
+        msg.textContent = `정답은 ${r.answer}!${orderTxt}`;
+        msg.style.color = "var(--green)";
+      }
       else if (selected) { msg.textContent = `${selected} 선택 완료! 정답 공개를 기다려 주세요`; msg.style.color = "var(--yellow)"; }
       else { msg.textContent = "빠르게 O 또는 X를 선택하세요!"; msg.style.color = ""; }
     }

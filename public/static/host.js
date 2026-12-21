@@ -572,7 +572,7 @@
           <span class="ox-autonext-sub">정답 공개 후 5초 뒤 다음 문제로 자동 넘김</span>
         </div>
         <button type="button" class="btn yellow block opb-reset" id="oxResetPointsBtn">🔄 OX 포인트 초기화 (새 세트 시작)</button>
-        <div class="small muted">정답 <b>+100P</b> · 빠른 정답 보너스 최대 <b>+50P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
+        <div class="small muted">먼저 정답을 누른 순서대로 1번째 <b>+150P</b> · 2번째 <b>+120P</b> · 3번째 <b>+100P</b> · 4번째 이후 <b>+80P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
       </div>`;
   }
 
@@ -597,7 +597,7 @@
         <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
         <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
       </div>`;
-    }).join("") : `<div class="opb-empty">아직 OX 포인트가 없어요. 정답을 맞히면 +100P~+150P!</div>`;
+    }).join("") : `<div class="opb-empty">아직 OX 포인트가 없어요. 먼저 정답을 맞히면 +150P!</div>`;
   }
 
   // 🔤 초성 포인트 모드 — 설정 패널용 포인트 순위 + 자동 넘김 토글 + 초기화 버튼
@@ -677,6 +677,9 @@
     else if (phase === "ended") startText = "🔄 한 판 더 시작!";
     const qNext = quizNextInfo(state);
     if (qNext) startText = `▶ 다음 문제 (${qNext.pos}/${qNext.total})`;
+    else if (phase === "ended" && state.round && state.round.setComplete && (state.activeGame === "ox" || state.activeGame === "chosung")) {
+      startText = "🔄 새 세트 시작!";
+    }
     els.btnStart.textContent = startText;
 
     // Dynamic round controls (stop / reveal)
@@ -718,7 +721,7 @@
         parts.push(`현재 설정: <b>${dur}초</b> · 100% 팡! 또는 시간 종료 시 1~5등 결정.`);
       }
       if (state.activeGame === "decibel") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.decibel.duration}초</b> · 최고 데시벨 Top 5 시상 · 마이크 또는 버튼 폴백.`);
-      if (state.activeGame === "ox") parts.push(`기본 <b>10초</b> 타이머 · 난이도 <b>하/중/상</b> · 정답 <b>+100P</b> + 빠른 정답 보너스 <b>최대 +50P</b> · 오답/미응답 0P · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.oxAutoNext ? "ON" : "OFF"} — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 OX 포인트로 겨뤄요!`);
+      if (state.activeGame === "ox") parts.push(`기본 <b>10초</b> 타이머 · 난이도 <b>하/중/상</b> · 먼저 정답을 누른 순서대로 <b>1번째 +150P · 2번째 +120P · 3번째 +100P · 4번째 이후 +80P</b> · 오답/미응답 0P · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.oxAutoNext ? "ON" : "OFF"} — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 OX 포인트로 겨뤄요!`);
       if (state.activeGame === "chosung") parts.push(`난이도 <b>하/중/상</b> · 빠른 정답 순으로 <b>1위 +150P · 2위 +120P · 3위 +100P · 그 외 +80P</b> · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.chosungAutoNext ? "ON" : "OFF"} — 모두가 10문제 세트 끝까지 초성 포인트로 겨뤄요!`);
       if (state.activeGame === "clicker") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.clicker.duration}초</b>.`);
       if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출.`);
@@ -916,11 +919,21 @@
     }
     const key = state.activeGame;
     let cfg = {};
+    const setDone = state.phase === "ended" && state.round && !state.round.preview && state.round.setComplete;
     if (key === "clicker") cfg = { duration: draft.clicker.duration };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
-    else if (key === "ox") cfg = Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
-    else if (key === "chosung") cfg = Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
+    else if (key === "ox") {
+      // 🏁 세트 완료 후 "새 세트 시작": 한 문제만 다시 틀지 않고 새 10문제 덱을 뽑아 1/10부터 시작!
+      const fresh = setDone && Q.oxFreshSetCfg ? Q.oxFreshSetCfg(draft.ox, state.round) : null;
+      if (fresh) { saveDraft(); if (lastConfigKey === "ox") renderConfigPanel("ox"); }
+      cfg = fresh || Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
+    }
+    else if (key === "chosung") {
+      const fresh = setDone && Q.chosungFreshSetCfg ? Q.chosungFreshSetCfg(draft.chosung, state.round) : null;
+      if (fresh) { saveDraft(); if (lastConfigKey === "chosung") renderConfigPanel("chosung"); }
+      cfg = fresh || Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
+    }
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
       if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");
       else ensureAudio();
@@ -1002,7 +1015,8 @@
   function stageShell(st, round, timerHtml, bodyHtml) {
     const g = GAME_MAP[round.key] || { icon: "🎮", name: "게임", tag: "" };
     const ended = st.phase === "ended";
-    const footer = `<div class="gs-foot">${ended ? winnerStripHtml(round, st) : ""}${round.summary ? `<div class="gs-summary">${escapeHtml(round.summary)}</div>` : ""}</div>`;
+    const finalQuiz = (round.key === "ox" || round.key === "chosung") && !!round.setComplete;
+    const footer = `<div class="gs-foot ${finalQuiz ? "gs-final-foot" : ""}">${ended ? winnerStripHtml(round, st) : ""}${round.summary ? `<div class="gs-summary">${escapeHtml(round.summary)}</div>` : ""}</div>`;
     return `<div class="game-stage ${ended ? "gs-ended" : ""}" data-game="${round.key}">
       <div class="gs-top">
         <div class="gs-title"><span class="gs-ico">${g.icon}</span>${escapeHtml(g.name)}<span class="gs-chip">${escapeHtml(g.tag || "")}</span></div>
@@ -1093,86 +1107,144 @@
       timerHtml = defaultTimer();
       const revealed = r.revealed;
       const correct = r.answer;
+      const isFinal = !!r.setComplete;
       const oxMeta = (r.category || r.deckPos || r.level) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : "";
       const ranking = (st.oxRanking || []).slice(0, 5);
       const granted = r.pointsAwarded || {};
       const anyPts = (st.oxRanking || []).some(function (x) { return Number(x.points || 0) > 0; });
       const setMeta = r.deckTotal ? `세트 ${r.deckPos || 0}/${r.deckTotal} 문제 · 누적 ${Number(st.oxRoundsPlayed) || 0}문제` : `누적 ${Number(st.oxRoundsPlayed) || 0}문제`;
+      const medal = function (i) { return i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : String(i + 1))); };
+      const ordRows = r.correctOrder || [];
+      const ordMap = {};
+      ordRows.forEach(function (o) { ordMap[o.clientId] = o; });
       const rankRows = (anyPts || revealed)
         ? ranking.map(function (x, i) {
             const gain = revealed ? Number(granted[x.clientId] || 0) : 0;
+            const o = ordMap[x.clientId];
             return `<div class="orr-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
-              <span class="orr-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+              <span class="orr-rank">${medal(i)}</span>
               <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+              ${o ? `<span class="orr-order">${o.order}번째 · ${(Number(o.responseMs || 0) / 1000).toFixed(1)}초</span>` : ""}
               ${revealed ? `<span class="orr-gain ${gain > 0 ? "plus" : "zero"}">${gain > 0 ? "+" + gain + "P" : "+0P"}</span>` : ""}
               <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
             </div>`;
           }).join("")
-        : `<div class="orr-empty">아직 OX 포인트 기록이 없어요 · 첫 정답을 맞히면 +100P~+150P!</div>`;
-      bodyHtml = `<div class="gs-center gs-ox-center">
-          ${oxMeta}
-          <p class="ox-question">${escapeHtml(r.question)}</p>
-          <div class="ox-grid">
-            ${["O", "X"].map(function (ch) {
-              const isCorrect = revealed && correct === ch;
-              const isWrong = revealed && correct !== ch;
-              const cnt = (r.counts && r.counts[ch]) || 0;
-              return `<div class="ox-side ${ch === "O" ? "o" : "x"} ${isCorrect ? "correct" : ""} ${isWrong ? "wrong" : ""}">
-                <div class="mark">${ch === "O" ? "⭕" : "❌"}</div>
-                <div class="cnt">${cnt}명</div>
-              </div>`;
-            }).join("")}
-          </div>
-          <div class="reaction-sub">${revealed ? `정답은 ${correct}! 정답자 ${r.correctCount != null ? r.correctCount : Object.values(r.answers || {}).filter(function (a) { return a.correct; }).length}명` : `제출 ${r.answeredCount}명 · 정답을 기다리는 중…`}</div>
-          ${revealed && r.explain ? `<div class="ox-explain-box"><span class="oeb-tag">💡 해설</span><span class="oeb-text">${escapeHtml(r.explain)}</span></div>` : ""}
-          ${revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsOxAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
-          ${revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10})</b> 버튼을 누르세요!</div>` : ""}
-          ${r.setComplete ? `<div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등!</div>` : ""}
-          <div class="ox-rank-board" id="gsOxRankBoard">
-            <div class="orb-head"><span>🏆 OX 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${setMeta}</span></div>
-            <div class="orb-rows">${rankRows}</div>
-          </div>
-        </div>`;
+        : `<div class="orr-empty">아직 OX 포인트 기록이 없어요 · 먼저 정답을 맞히면 +150P!</div>`;
+      if (isFinal) {
+        const finalRows = ranking.length ? ranking.map(function (x, i) {
+          return `<div class="orr-row final-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
+            <span class="orr-rank">${medal(i)}</span>
+            <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+            <span class="orr-correct">정답 <b>${Number(x.correct || 0)}</b>개</span>
+            <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
+          </div>`;
+        }).join("") : `<div class="orr-empty">이번 세트에 참가한 사람이 없어요.</div>`;
+        bodyHtml = `<div class="gs-center gs-ox-center gs-final-mode">
+            ${oxMeta}
+            <div class="gs-final-kicker">🏁 ${r.deckTotal || 10}문제 세트 완료</div>
+            <div class="gs-final-title">🏆 OX 퀴즈 최종 1~5등</div>
+            <div class="ox-rank-board final-rank-board" id="gsOxRankBoard">
+              <div class="orb-head"><span>🏆 OX 최종 1~5등 <small>OX 포인트 순위</small></span><span class="orb-meta">${setMeta}</span></div>
+              <div class="orb-rows">${finalRows}</div>
+              <div class="orb-foot">${ranking.length < 5 ? `참가자 ${ranking.length}명 기준 최종 순위` : `참가자 ${ranking.length}명 최종 순위`}${revealed ? ` · 마지막 문제 정답 ${correct === "X" ? "❌ X" : "⭕ O"}` : ""}</div>
+            </div>
+            <div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료! 새 세트는 <b>🔄 새 세트 시작</b>으로 10문제 다시 시작!</div>
+          </div>`;
+      } else {
+        const orderLine = revealed && ordRows.length ? `<div class="ox-order-line">${ordRows.slice(0, 5).map(function (o) {
+          const p = (st.players || []).find(function (x) { return x.id === o.clientId; });
+          return `<span class="ool-chip"><b>${o.order}번째</b> ${p ? escapeHtml(p.name) : escapeHtml(o.name || "참가자")} +${Number(o.points || 0)}P · ${(Number(o.responseMs || 0) / 1000).toFixed(1)}초</span>`;
+        }).join("")}</div>` : "";
+        bodyHtml = `<div class="gs-center gs-ox-center">
+            ${oxMeta}
+            <p class="ox-question">${escapeHtml(r.question)}</p>
+            <div class="ox-grid">
+              ${["O", "X"].map(function (ch) {
+                const isCorrect = revealed && correct === ch;
+                const isWrong = revealed && correct !== ch;
+                const cnt = (r.counts && r.counts[ch]) || 0;
+                return `<div class="ox-side ${ch === "O" ? "o" : "x"} ${isCorrect ? "correct" : ""} ${isWrong ? "wrong" : ""}">
+                  <div class="mark">${ch === "O" ? "⭕" : "❌"}</div>
+                  <div class="cnt">${cnt}명</div>
+                </div>`;
+              }).join("")}
+            </div>
+            <div class="reaction-sub">${revealed ? `정답은 ${correct}! 정답자 ${r.correctCount != null ? r.correctCount : Object.values(r.answers || {}).filter(function (a) { return a.correct; }).length}명` : `제출 ${r.answeredCount}명 · 정답을 기다리는 중…`}</div>
+            ${orderLine}
+            ${revealed && r.explain ? `<div class="ox-explain-box"><span class="oeb-tag">💡 해설</span><span class="oeb-text">${escapeHtml(r.explain)}</span></div>` : ""}
+            ${revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsOxAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+            ${revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10})</b> 버튼을 누르세요!</div>` : ""}
+            <div class="ox-rank-board" id="gsOxRankBoard">
+              <div class="orb-head"><span>🏆 OX 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${setMeta}</span></div>
+              <div class="orb-rows">${rankRows}</div>
+            </div>
+          </div>`;
+      }
     }
 
     else if (key === "chosung") {
       timerHtml = defaultTimer();
       const subs = Object.entries(r.submissions || {}).sort(function (a, b) { return b[1].at - a[1].at; }).slice(0, 8);
+      const csFinal = !!r.setComplete;
       const csMeta = (r.category || r.deckPos || r.level) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : "";
       const csRanking = (st.chosungRanking || []).slice(0, 5);
       const csGranted = r.pointsAwarded || {};
       const csAnyPts = (st.chosungRanking || []).some(function (x) { return Number(x.points || 0) > 0; });
-      const csSetMeta = r.deckTotal ? `세트 ${r.deckPos || 0}/${r.deckTotal} 문제 · 누적 ${Number(st.chosungRoundsPlayed) || 0}문제` : `누적 ${Number(st.chosungRoundsPlayed) || 0}문제`;
+      const csSetMeta = r.deckTotal ? `세트 ${r.deckPos || 0}/${r.deckTotal || 10} 문제 · 누적 ${Number(st.chosungRoundsPlayed) || 0}문제` : `누적 ${Number(st.chosungRoundsPlayed) || 0}문제`;
+      const csMedal = function (i) { return i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : String(i + 1))); };
+      const csOrdMap = {};
+      (r.correctOrder || []).forEach(function (o) { csOrdMap[o.clientId] = o; });
       const csRankRows = (csAnyPts || r.revealed)
         ? csRanking.map(function (x, i) {
             const gain = r.revealed ? Number(csGranted[x.clientId] || 0) : 0;
             return `<div class="orr-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
-              <span class="orr-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+              <span class="orr-rank">${csMedal(i)}</span>
               <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
               ${r.revealed ? `<span class="orr-gain ${gain > 0 ? "plus" : "zero"}">${gain > 0 ? "+" + gain + "P" : "+0P"}</span>` : ""}
               <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
             </div>`;
           }).join("")
         : `<div class="orr-empty">아직 초성 포인트 기록이 없어요 · 빠른 정답 1위 +150P!</div>`;
-      bodyHtml = `<div class="gs-center gs-ox-center">
-          ${csMeta}
-          <div class="chosung-chars">${escapeHtml(r.chosung)}</div>
-          ${r.hint ? `<div class="chosung-hint">💡 ${escapeHtml(r.hint)}</div>` : ""}
-          ${r.revealed ? `<div class="chosung-answer-box">정답: ${escapeHtml(r.answer || "")}</div>` : `<div class="reaction-count">제출 <b>${r.submittedCount}</b>명 · 정답 <b>${r.correctCount}</b>명</div>`}
-          <div class="feed-row">${subs.map(function (it) {
-            const cid = it[0], sub = it[1];
-            const p = (st.players || []).find(function (x) { return x.id === cid; });
-            const gain = r.revealed ? Number(csGranted[cid] || 0) : 0;
-            return `<span class="feed-chip ${sub.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(sub.text)} ${sub.correct ? (r.revealed ? "✓ +" + gain + "P" : "✓") : "…"}</span>`;
-          }).join("")}</div>
-          ${r.revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsChosungAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
-          ${r.revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10})</b> 버튼을 누르세요!</div>` : ""}
-          ${r.setComplete ? `<div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등!</div>` : ""}
-          <div class="ox-rank-board" id="gsChosungRankBoard">
-            <div class="orb-head"><span>🏆 초성 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${csSetMeta}</span></div>
-            <div class="orb-rows">${csRankRows}</div>
-          </div>
-        </div>`;
+      if (csFinal) {
+        const csFinalRows = csRanking.length ? csRanking.map(function (x, i) {
+          return `<div class="orr-row final-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
+            <span class="orr-rank">${csMedal(i)}</span>
+            <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+            <span class="orr-correct">정답 <b>${Number(x.correct || 0)}</b>개</span>
+            <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
+          </div>`;
+        }).join("") : `<div class="orr-empty">이번 세트에 참가한 사람이 없어요.</div>`;
+        bodyHtml = `<div class="gs-center gs-ox-center gs-final-mode">
+            ${csMeta}
+            <div class="gs-final-kicker">🏁 ${r.deckTotal || 10}문제 세트 완료</div>
+            <div class="gs-final-title">🏆 초성 퀴즈 최종 1~5등</div>
+            <div class="ox-rank-board final-rank-board" id="gsChosungRankBoard">
+              <div class="orb-head"><span>🏆 초성 최종 1~5등 <small>초성 포인트 순위</small></span><span class="orb-meta">${csSetMeta}</span></div>
+              <div class="orb-rows">${csFinalRows}</div>
+              <div class="orb-foot">${csRanking.length < 5 ? `참가자 ${csRanking.length}명 기준 최종 순위` : `참가자 ${csRanking.length}명 최종 순위`}${r.revealed && r.answer ? ` · 마지막 문제 정답 <b>${escapeHtml(r.answer)}</b>` : ""}</div>
+            </div>
+            <div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료! 새 세트는 <b>🔄 새 세트 시작</b>으로 10문제 다시 시작!</div>
+          </div>`;
+      } else {
+        bodyHtml = `<div class="gs-center gs-ox-center">
+            ${csMeta}
+            <div class="chosung-chars">${escapeHtml(r.chosung)}</div>
+            ${r.hint ? `<div class="chosung-hint">💡 ${escapeHtml(r.hint)}</div>` : ""}
+            ${r.revealed ? `<div class="chosung-answer-box">정답: ${escapeHtml(r.answer || "")}</div>` : `<div class="reaction-count">제출 <b>${r.submittedCount}</b>명 · 정답 <b>${r.correctCount}</b>명</div>`}
+            <div class="feed-row">${subs.map(function (it) {
+              const cid = it[0], sub = it[1];
+              const p = (st.players || []).find(function (x) { return x.id === cid; });
+              const gain = r.revealed ? Number(csGranted[cid] || 0) : 0;
+              return `<span class="feed-chip ${sub.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(sub.text)} ${sub.correct ? (r.revealed ? "✓ +" + gain + "P" : "✓") : "…"}</span>`;
+            }).join("")}</div>
+            ${r.revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsChosungAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+            ${r.revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10})</b> 버튼을 누르세요!</div>` : ""}
+            <div class="ox-rank-board" id="gsChosungRankBoard">
+              <div class="orb-head"><span>🏆 초성 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${csSetMeta}</span></div>
+              <div class="orb-rows">${csRankRows}</div>
+            </div>
+          </div>`;
+      }
     }
 
     else if (key === "lucky") {

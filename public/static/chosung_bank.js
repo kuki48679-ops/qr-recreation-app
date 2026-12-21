@@ -476,6 +476,31 @@
     if (a) a.addEventListener("input", function () { cs.answer = a.value.slice(0, 40); edit(); });
   }
 
+  // 세트 완료 후 '새 세트 시작'(한 판 더)용: 새 10문제 덱을 뽑아 1/10부터 시작하는 game:start 설정을 만듭니다.
+  // 로컬 설정 덱이 없으면(원격에서 덱을 시작한 경우 등) 방금 끝난 라운드의 덱을 다시 섞어서 사용합니다.
+  function chosungFreshSetCfg(cs, lastRound) {
+    if (chosungDeckValid(cs)) {
+      chosungDrawAndApply(cs, cs.category, cs.level === "하" || cs.level === "중" || cs.level === "상" ? cs.level : "전체");
+      return Object.assign({ chosung: cs.chosung, hint: cs.hint, answer: cs.answer }, chosungRoundMeta(cs));
+    }
+    const deck = (lastRound && Array.isArray(lastRound.deck)) ? lastRound.deck.filter(function (x) { return x && x.answer; }) : [];
+    if (deck.length > 1) {
+      const sh = deck.slice();
+      for (let i = sh.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const t = sh[i]; sh[i] = sh[j]; sh[j] = t;
+      }
+      const q = sh[0];
+      const dur = Math.min(60, Math.max(3, Math.round(Number((lastRound && lastRound.duration) || 15))));
+      return {
+        answer: q.answer, chosung: q.chosung || "", hint: q.hint || "", level: q.level || "",
+        category: (lastRound && lastRound.category) || "",
+        deckPos: 1, deckTotal: sh.length, deck: sh, duration: dur,
+      };
+    }
+    return null;
+  }
+
   Q.CHOSUNG_BANK = CHOSUNG_BANK;
   Q.CS_LEVELS = CS_LEVELS;
   Q.CS_DECK_SIZE = DECK_SIZE;
@@ -486,6 +511,7 @@
   Q.chosungApplyDeckIndex = chosungApplyDeckIndex;
   Q.chosungDrawAndApply = chosungDrawAndApply;
   Q.chosungRoundMeta = chosungRoundMeta;
+  Q.chosungFreshSetCfg = chosungFreshSetCfg;
   Q.chosungSyncDraftToRound = chosungSyncDraftToRound;
   Q.chosungConfigHtml = chosungConfigHtml;
   Q.bindChosungConfig = bindChosungConfig;

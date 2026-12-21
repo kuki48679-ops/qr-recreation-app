@@ -1445,10 +1445,12 @@ input:focus, select:focus, textarea:focus {
 .aud-body.aud-game-mode .ctrl-card .ctrl-timer { font-size: 23px; }
 /* clicker */
 .aud-body.aud-game-mode #btnAudClick { flex: 1 1 auto; min-height: 180px !important; height: auto; margin: 4px 0 6px; font-size: clamp(32px, 11vw, 54px) !important; }
-/* ox */
-.aud-body.aud-game-mode .ox-buttons { flex: 1 1 auto; min-height: 200px; align-items: stretch; }
-.aud-body.aud-game-mode .ox-btn { min-height: 0; height: 100%; font-size: clamp(64px, 22vw, 120px); }
-.aud-body.aud-game-mode .ox-btn .ob-count { font-size: 15px; }
+/* ox — 질문을 크게 보여 주고 O/X 버튼은 손가락에 맞는 컴팩트한 높이로 */
+.aud-body.aud-game-mode .ox-buttons { flex: 0 0 auto; min-height: 0; height: clamp(112px, 16vh, 156px); align-items: stretch; margin-top: 6px; }
+.aud-body.aud-game-mode .ox-btn { min-height: 0; height: 100%; font-size: clamp(46px, 14vw, 72px); }
+.aud-body.aud-game-mode .ox-btn .ob-count { font-size: 13px; }
+.aud-body.aud-game-mode .aud-ox-question { font-size: clamp(20px, 5.6vw, 26px); }
+.aud-body.aud-game-mode .aud-ox-point-rule { font-size: 10.5px; }
 /* chosung */
 .aud-body.aud-game-mode .chosung-prompt-big { font-size: clamp(56px, 19vw, 96px); margin-top: 10px; }
 .aud-body.aud-game-mode .chosung-form { margin-top: auto; padding-top: 12px; }
@@ -1557,7 +1559,7 @@ input:focus, select:focus, textarea:focus {
 .orb-head small { font-size: 0.72em; color: var(--muted); font-weight: 800; }
 .orb-meta { font-family: var(--mono); font-size: clamp(10px, 0.95vw, 14px); color: var(--cyan); font-weight: 800; }
 .orb-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 5px 10px; }
-.orr-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 9px; background: rgba(4, 8, 20, 0.5); border: 1px solid rgba(255, 255, 255, 0.08); font-weight: 800; font-size: clamp(12px, 1.15vw, 17px); }
+.orr-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 9px; background: rgba(4, 8, 20, 0.5); border: 1px solid rgba(255, 255, 255, 0.08); font-weight: 800; font-size: clamp(12px, 1.15vw, 17px); }
 .orr-row.top { border-color: rgba(255, 214, 10, 0.62); background: rgba(255, 214, 10, 0.13); }
 .orr-rank { font-family: var(--mono); font-weight: 900; font-size: 0.9em; text-align: center; }
 .orr-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1591,7 +1593,7 @@ input:focus, select:focus, textarea:focus {
 .my-rank-card.ox-points-card { border-color: rgba(255, 214, 10, 0.55); }
 .aud-ox-ranking-card { display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; border-radius: 14px; border: 1px solid rgba(255, 214, 10, 0.42); background: rgba(255, 214, 10, 0.08); }
 .aorc-title { font-size: 13px; font-weight: 900; color: #fff3b0; }
-.aorc-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 9px; background: rgba(4, 8, 20, 0.5); border: 1px solid rgba(255, 255, 255, 0.07); font-size: 13px; font-weight: 800; }
+.aorc-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto auto; align-items: center; gap: 5px; padding: 5px 7px; border-radius: 9px; background: rgba(4, 8, 20, 0.5); border: 1px solid rgba(255, 255, 255, 0.07); font-size: 13px; font-weight: 800; }
 .aorc-row.top { border-color: rgba(255, 214, 10, 0.62); background: rgba(255, 214, 10, 0.14); }
 .aorc-row.me { box-shadow: 0 0 0 2px rgba(0, 240, 255, 0.5) inset; }
 .aorc-rank { font-family: var(--mono); font-weight: 900; text-align: center; color: var(--muted); }
@@ -1865,3 +1867,40 @@ input:focus, select:focus, textarea:focus {
 .gs-ended .ox-side .cnt { font-size: clamp(14px, 1.6vw, 22px); }
 .gs-ended .ox-grid { max-width: 640px; }
 .gs-ended .reaction-sub { font-size: clamp(12px, 1.2vw, 17px); }
+
+/* ==========================================================================
+   🏆 OX · 초성 세트 완료 — 무대 크게 보이는 최종 1~5등 보드 (/host, /remote, /join)
+   ========================================================================== */
+.orr-order { font-family: var(--mono); font-size: .82em; color: #9ff3ff; white-space: nowrap; font-weight: 800; }
+.orr-row.final-row { grid-template-columns: 34px minmax(0, 1fr) auto auto; }
+.orr-correct { font-size: .74em; font-weight: 800; color: #cfe4ff; white-space: nowrap; }
+.gs-final-mode { gap: 6px; justify-content: center; }
+.gs-final-kicker { font-size: clamp(13px, 1.25vw, 19px); font-weight: 900; color: var(--cyan); letter-spacing: .02em; }
+.gs-final-title { font-family: var(--display); font-weight: 900; font-size: clamp(24px, 2.7vw, 42px); line-height: 1.05; color: #fff3b0; text-shadow: 0 0 26px rgba(255, 214, 10, 0.45); letter-spacing: -0.02em; }
+.final-rank-board { width: min(100%, 1020px); padding: 8px 16px; gap: 5px; border-width: 2px; border-color: rgba(255, 214, 10, 0.75); background: linear-gradient(150deg, rgba(255, 214, 10, 0.16), rgba(0, 240, 255, 0.08)); box-shadow: 0 0 42px rgba(255, 214, 10, 0.16); }
+.final-rank-board .orb-head { font-size: clamp(13px, 1.25vw, 19px); }
+.final-rank-board .orb-rows { grid-template-columns: 1fr; gap: 4px; }
+.final-rank-board .orr-row { grid-template-columns: 34px minmax(0, 1fr) auto auto; padding: 4px 14px; border-radius: 12px; font-size: clamp(16px, 1.6vw, 25px); }
+.final-rank-board .orr-rank { font-size: clamp(18px, 1.7vw, 27px); }
+.final-rank-board .orr-total { font-size: clamp(17px, 1.65vw, 26px); }
+.final-rank-board .orr-correct { font-size: clamp(11px, 1.05vw, 16px); color: #cfe4ff; }
+.final-rank-board .orb-foot { font-size: clamp(11px, 1vw, 15px); color: var(--muted); font-weight: 800; text-align: right; }
+.gs-final-mode .gs-setdone-banner { font-size: clamp(12px, 1.15vw, 17px); padding: 4px 14px; }
+.gs-final-foot .gs-summary { padding: 4px 12px; font-size: clamp(11px, 1.05vw, 16px); }
+.ox-order-line { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.ool-chip { padding: 2px 9px; border-radius: 99px; background: rgba(0, 240, 255, 0.10); border: 1px solid rgba(0, 240, 255, 0.35); font-size: clamp(11px, 1vw, 15px); font-weight: 800; color: #d9fbff; }
+.ool-chip b { color: var(--cyan); font-family: var(--mono); }
+/* /remote 📺 미니 무대 최종 1~5등 보드 */
+.rms-final-rank { display: flex; flex-direction: column; gap: 5px; }
+.rms-fr-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 7px 9px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); font-size: 13px; font-weight: 800; }
+.rms-fr-row.top { border-color: rgba(255, 214, 10, 0.7); background: rgba(255, 214, 10, 0.15); }
+.rms-fr-rank { font-size: 17px; text-align: center; }
+.rms-fr-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rms-fr-cnt { font-size: 11px; color: var(--muted); }
+.rms-fr-pts { font-family: var(--mono); color: var(--yellow); font-size: 13px; }
+/* /join OX 질문 박스 + 최종 순위 카드 */
+.aud-ox-question { width: 100%; padding: 12px 14px; border-radius: 16px; border: 1px solid rgba(0, 240, 255, 0.38); background: linear-gradient(150deg, rgba(0, 240, 255, 0.12), rgba(255, 214, 10, 0.08)); font-family: var(--display); font-weight: 900; font-size: clamp(20px, 5.4vw, 26px); line-height: 1.36; color: #f4f8ff; text-align: center; word-break: keep-all; overflow-wrap: anywhere; margin: 2px 0 4px; flex-shrink: 0; }
+.aud-ox-meta { justify-content: center; flex-wrap: wrap; }
+.aorc-order { font-family: var(--mono); font-size: 10.5px; font-weight: 800; color: #9ff3ff; white-space: nowrap; }
+.aorc-title small { font-size: .78em; color: var(--muted); font-weight: 800; }
+.aud-ox-ranking-card.final { border-color: rgba(255, 214, 10, 0.85); background: linear-gradient(150deg, rgba(255, 214, 10, 0.18), rgba(0, 240, 255, 0.08)); box-shadow: 0 0 26px rgba(255, 214, 10, 0.18); }

@@ -418,38 +418,35 @@ def main():
             print("OK clicker ended: own rank card (", clicker_rank_text.replace("\n", " / "), ")")
             print("OK 터치터치: audience taps reach host stage, remote mini stage bar race, result 1~5등 (no 당첨 badge/points), remote stop")
 
-            # 8. ⭕❌ OX: 카테고리(7) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
+            # 8. ⭕❌ OX: 카테고리(6) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
             host_pick_game(host, "ox")
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('OX 문제 카테고리')", timeout=3000)
-            assert host.locator("#oxCatRow .ox-cat-pill").count() == 7, "host OX should list 7 categories (6 + 🎓 원광대학교)"
-            wk_host = host.locator('#oxCatRow .ox-cat-pill[data-ox-cat="wonkwang"]')
-            assert wk_host.count() == 1 and "원광대학교" in wk_host.inner_text() and "🎓" in wk_host.inner_text(), wk_host.inner_text() if wk_host.count() else "missing wonkwang pill"
-            wkw = host.evaluate("""() => {
-              const c = window.QRRec.oxCategory('wonkwang');
-              const lv = { '하': 0, '중': 0, '상': 0 };
-              (c && c.questions || []).forEach(q => { lv[q.level] = (lv[q.level] || 0) + 1; });
-              return { name: c && c.name, icon: c && c.icon, total: c && c.questions ? c.questions.length : 0, lv };
+            assert host.locator("#oxCatRow .ox-cat-pill").count() == 6, "host OX should list 6 categories"
+            bank_info = host.evaluate("""() => {
+              const bank = window.QRRec.OX_BANK || [];
+              return bank.map(c => {
+                const lv = { '하': 0, '중': 0, '상': 0 }; const ans = { O: 0, X: 0 };
+                (c.questions || []).forEach(q => { lv[q.level] = (lv[q.level] || 0) + 1; ans[q.answer] = (ans[q.answer] || 0) + 1; });
+                return { id: c.id, name: c.name, total: (c.questions || []).length, lv, ans,
+                  qs: (c.questions || []).map(q => q.q), bad: (c.questions || []).filter(q => !q.q || !"OX".includes(String(q.answer || "")) || !q.explain).length };
+              });
             }""")
-            assert wkw["name"] == "원광대학교" and wkw["icon"] == "🎓" and wkw["total"] == 30, wkw
-            assert wkw["lv"] == {"하": 10, "중": 10, "상": 10}, f"원광대학교 OX should have 10/10/10 by difficulty: {wkw}"
+            assert len(bank_info) == 6, f"OX_BANK should have 6 categories: {[b['id'] for b in bank_info]}"
+            assert all(b["id"] != "wonkwang" and "원광" not in b["name"] for b in bank_info), "원광대학교 category must be removed"
+            for b in bank_info:
+                assert b["total"] == 30 and b["lv"] == {"하": 10, "중": 10, "상": 10}, f"OX category {b['id']} should have 30 questions (10/10/10): {b}"
+                assert b["ans"] == {"O": 15, "X": 15}, f"OX category {b['id']} should be balanced 15 O / 15 X: {b['ans']}"
+                assert b["bad"] == 0, f"OX category {b['id']} has invalid questions: {b['bad']}"
+            all_qs = [q for b in bank_info for q in b["qs"]]
+            assert len(all_qs) == 180 and len(set(all_qs)) == 180, f"OX questions should be 180 unique: {len(all_qs)} / {len(set(all_qs))}"
+            rev = [q for q in all_qs if "거꾸로" in q or "뒤집" in q or "반대로" in q]
+            assert len(rev) <= 1, f"OX bank should have at most 1 거꾸로/뒤집/반대로 question: {rev}"
             assert host.locator("#oxLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"], "host OX difficulty selector wrong"
             assert host.locator("#oxDurPresets .preset-chip").all_inner_texts() == ["5초", "10초", "15초", "20초"]
             assert host.locator("#oxDurPresets .preset-chip.active").inner_text() == "10초", "OX default duration should be 10초"
             assert host.locator("#oxDurCustom").input_value() == "10"
             assert host.locator("#oxAutoNextBtn").inner_text() == "⏭️ 자동 다음 문제: ON", "OX auto-next should default ON"
             assert host.locator("#oxResetPointsBtn").inner_text() == "🔄 OX 포인트 초기화 (새 세트 시작)"
-            # 🎓 원광대학교 카테고리: 전체/하/중/상 각각 10문제 덱
-            host.click('#oxCatRow .ox-cat-pill[data-ox-cat="wonkwang"]')
-            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('원광대학교')", timeout=2500)
-            assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, "Wonkwang OX deck should have 10 questions"
-            for lv in ("하", "중", "상"):
-                host.click(f'#oxLevelRow .ox-lv-pill[data-ox-lv="{lv}"]')
-                host.wait_for_function(f"document.querySelector('#oxQLv')?.textContent === '난이도 {lv}'", timeout=2500)
-                assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, f"Wonkwang OX difficulty {lv} deck should have 10 questions"
-                assert "원광대학교" in host.locator(".ox-deck-info").inner_text(), host.locator(".ox-deck-info").inner_text()
-            host.click('#oxLevelRow .ox-lv-pill[data-ox-lv="전체"]')
-            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
-            print("OK OX host: 🎓 원광대학교 카테고리 30문제(하/중/상 각 10) + 전체/하/중/상 10문제 덱 확인")
             host.click('#oxCatRow .ox-cat-pill[data-ox-cat="family"]')
             host.wait_for_selector("#oxDeckPills .ox-q-pill", timeout=2500)
             assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, "host OX deck should have 10 questions"
@@ -473,26 +470,11 @@ def main():
             host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('/10')", timeout=2500)
             host.screenshot(path=str(SHOTS / "host-ox-config.png"))
             host_settings_close(host)
-            print("OK OX host: 7 categories (🎓 원광대학교 포함) + difficulty(전체/하/중/상) 10문제 덱, 10초 프리셋, 자동 다음 문제 ON, 포인트 초기화 버튼")
+            print("OK OX host: 6 categories × 30문제(하/중/상 각 10) · O/X 15:15 균형 · 중복 0 · 거꾸로 1개 이하 · 전체/하/중/상 10문제 덱, 10초 프리셋, 자동 다음 문제 ON, 포인트 초기화 버튼")
 
-            assert remote.locator("#rmOxCatRow .ox-cat-pill").count() == 7, "remote OX should list 7 categories (6 + 🎓 원광대학교)"
-            wk_btn = remote.locator('#rmOxCatRow .ox-cat-pill[data-ox-cat="wonkwang"]')
-            assert wk_btn.count() == 1 and "원광대학교" in wk_btn.inner_text(), remote.locator("#rmOxCatRow").inner_text()
-            wk_box = wk_btn.bounding_box()
-            assert wk_box and wk_box["x"] >= 0 and wk_box["x"] + wk_box["width"] <= 390, f"원광대학교 pill overflows 390px viewport: {wk_box}"
+            assert remote.locator("#rmOxCatRow .ox-cat-pill").count() == 6, "remote OX should list 6 categories"
+            assert remote.locator('#rmOxCatRow .ox-cat-pill[data-ox-cat="wonkwang"]').count() == 0, "원광대학교 pill must be removed"
             assert remote.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "remote OX config should not overflow horizontally on 390px"
-            remote.click('#rmOxCatRow .ox-cat-pill[data-ox-cat="wonkwang"]')
-            remote.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('원광대학교')", timeout=2500)
-            assert remote.locator("#rmOxDeckPills .ox-q-pill").count() == 10, "remote Wonkwang OX deck should have 10 questions"
-            for lv in ("하", "중", "상"):
-                remote.click(f'#rmOxLevelRow .ox-lv-pill[data-ox-lv="{lv}"]')
-                remote.wait_for_function(f"document.querySelector('#rmOxQLv')?.textContent === '난이도 {lv}'", timeout=2500)
-                assert remote.locator("#rmOxDeckPills .ox-q-pill").count() == 10, f"remote Wonkwang OX difficulty {lv} deck should have 10 questions"
-                assert "원광대학교" in remote.locator(".ox-deck-info").inner_text()
-            remote.click('#rmOxLevelRow .ox-lv-pill[data-ox-lv="전체"]')
-            remote.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
-            remote.screenshot(path=str(SHOTS / "remote-ox-wonkwang-390.png"))
-            print("OK OX remote: 🎓 원광대학교 카테고리(30문제·하/중/상 각 10) 알약이 390px 화면에 넘침 없이 표시")
             assert remote.locator("#rmOxLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"]
             assert remote.locator("#rmOxDurPresets .preset-chip.active").inner_text() == "10초"
             assert remote.locator("#rmOxAutoNextBtn").inner_text() == "⏭️ 자동 다음 문제: ON"
@@ -527,11 +509,24 @@ def main():
             assert "START!" in remote.locator("#rmMiniStage").inner_text()
             aud.wait_for_selector("#btnOxO", timeout=7000)
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
-            ox_layout = aud.evaluate("""() => { const o = document.getElementById('btnOxO').getBoundingClientRect(); return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, oxH: Math.round(o.height), chat: getComputedStyle(document.getElementById('chatDock')).display }; }""")
-            assert ox_layout["chat"] == "none" and ox_layout["sw"] <= ox_layout["iw"] and ox_layout["oxH"] >= 200, f"OX game mode layout wrong: {ox_layout}"
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
-            # 10초 타이머 안에 끝나도록 스냅샷 한 번에 확인: 카테고리·8/10·난이도 중 배지·질문·10초 타이머·미니 무대
+            ox_layout = aud.evaluate("""() => {
+              const q = document.getElementById('audOxQuestion');
+              const o = document.getElementById('btnOxO').getBoundingClientRect();
+              const x = document.getElementById('btnOxX').getBoundingClientRect();
+              const qb = q ? q.getBoundingClientRect() : null;
+              return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, oxH: Math.round(o.height), oxW: Math.round(o.width),
+                qText: q ? q.textContent : '', qVisible: !!(qb && qb.width > 0 && qb.height > 0 && qb.top >= 0 && qb.bottom <= window.innerHeight),
+                qBottom: qb ? Math.round(qb.bottom) : 0, btnTop: Math.round(Math.min(o.top, x.top)), btnBottom: Math.round(Math.max(o.bottom, x.bottom)),
+                scrollH: document.documentElement.scrollHeight, innerH: window.innerHeight, chat: getComputedStyle(document.getElementById('chatDock')).display };
+            }""")
+            assert ox_layout["chat"] == "none" and ox_layout["sw"] <= ox_layout["iw"], f"OX game mode layout wrong: {ox_layout}"
+            assert 90 <= ox_layout["oxH"] <= 190, f"OX buttons should be compact (~112-156px), not full-height: {ox_layout}"
+            assert ox_layout["qText"].strip() == deck_q and ox_layout["qVisible"], f"audience OX question should be visible above buttons: {ox_layout} deck_q={deck_q!r}"
+            assert ox_layout["qBottom"] <= ox_layout["btnTop"] + 2, f"OX question should sit right above O/X buttons: {ox_layout}"
+            assert ox_layout["btnBottom"] <= ox_layout["innerH"] and ox_layout["scrollH"] <= ox_layout["innerH"] + 2, f"OX question + buttons should fit one screen without scrolling: {ox_layout}"
+            aud.screenshot(path=str(SHOTS / "audience-ox-question-390.png"))
             host_snap = host.evaluate("""() => ({
               cat: document.querySelector('.ox-cat-badge')?.textContent || '',
               lv: document.querySelector('.ox-level-badge')?.textContent || '',
@@ -618,6 +613,16 @@ def main():
             ox_t2 = host.locator("#gsTimer").inner_text()
             assert ox_t2 in ("10초", "9초", "8초", "7초"), f"auto-next OX timer should start from ~10s: {ox_t2}"
             print(f"OK OX auto-next: 5초 대기({ox_cd:.1f}초 남음 배너) 후 카운트다운 없이 바로 9/10 문제 시작 (host/remote/audience 동기화)")
+            # 9/10 자동 시작 후에도 /join OX 선택 잠금이 초기화되어 다시 탭 가능 + 문제·버튼 레이아웃 유지
+            ox_q9 = host.locator(".ox-question").inner_text().strip()
+            aud.wait_for_function("document.querySelector('#audOxQuestion')?.textContent === " + json.dumps(ox_q9), timeout=2500)
+            assert aud.locator("#btnOxO").is_enabled() and aud.locator("#btnOxX").is_enabled(), "auto-advance must reset OX buttons for the next question"
+            aud.locator("#btnOxO").tap()
+            aud.wait_for_selector("#btnOxO.selected", timeout=2500)
+            assert "완료" in aud.locator("#audOxMsg").inner_text()
+            ox9_layout = aud.evaluate("""() => { const o = document.getElementById('btnOxO').getBoundingClientRect(); return { h: Math.round(o.height), sh: document.documentElement.scrollHeight, ih: window.innerHeight }; }""")
+            assert 90 <= ox9_layout["h"] <= 190 and ox9_layout["sh"] <= ox9_layout["ih"] + 2, f"OX 2nd question layout wrong: {ox9_layout}"
+            print("OK OX 9/10 auto-start: /join O/X 버튼 잠금 초기화·재탭 성공 + 컴팩트 레이아웃 유지")
 
             # ── 수동 모드(⏭️ 자동 다음 문제 OFF): 공개 후 자동으로 넘어가지 않고 ▶ 다음 문제 버튼으로 10/10 → 2/10 → 3/10 이어서 출제
             remote.click("#rmOxAutoNextBtn")
@@ -661,7 +666,29 @@ def main():
             assert "▶ 다음 문제" not in remote.locator("#rmStart").inner_text()
             time.sleep(1.2)
             assert "10/10" in host.locator(".ox-deck-badge").inner_text() and host.locator(".game-stage.gs-ended").count() == 1, "set-complete must not auto-loop"
+            # 🏆 세트 완료: /host · /remote · /join 모두에 최종 1~5등 보드가 크게 보여야 함
+            host.wait_for_selector(".gs-final-title", timeout=2500)
+            assert "OX 퀴즈 최종 1~5등" in host.locator(".gs-final-title").inner_text(), host.locator(".gs-final-title").inner_text()
+            ox_final_text = host.locator("#gsOxRankBoard").inner_text()
+            assert "OX 최종 1~5등" in ox_final_text and "OX 포인트 순위" in ox_final_text and "P" in ox_final_text and "🥇" in ox_final_text, ox_final_text
+            ox_board_box = host.locator("#gsOxRankBoard").bounding_box()
+            ox_stage_box = host.locator(".stage-wrap").bounding_box()
+            assert ox_board_box and ox_stage_box and ox_board_box["y"] >= ox_stage_box["y"] and ox_board_box["y"] + ox_board_box["height"] <= ox_stage_box["y"] + ox_stage_box["height"] + 2, f"OX final board should be fully visible inside the stage: {ox_board_box} vs {ox_stage_box}"
+            assert host.locator("#btnStart").inner_text() == "🔄 새 세트 시작!", host.locator("#btnStart").inner_text()
+            remote.wait_for_selector("#rmMiniStage .rms-final-rank", timeout=3000)
+            rm_final = remote.locator("#rmMiniStage").inner_text()
+            assert "OX 최종 1~5등" in rm_final and "P" in rm_final and "정답" in rm_final, rm_final
+            assert "OX 최종 1~5등" in (remote.locator("#rmLiveNote").inner_text() + remote.locator("#rmRoundResults").inner_text()), remote.locator("#rmLiveNote").inner_text()
+            remote.screenshot(path=str(SHOTS / "remote-ox-setdone-390.png"))
+            aud.wait_for_selector("#audMyRank", timeout=3000)
+            aud_final_rank = aud.locator("#audMyRank").inner_text()
+            assert "내 OX 포인트" in aud_final_rank and "최종" in aud_final_rank and "위" in aud_final_rank, aud_final_rank
+            aud_final_card = aud.locator(".aud-result-card").inner_text()
+            assert "OX 최종 1~5등" in aud_final_card and "P" in aud_final_card, aud_final_card
+            aud.screenshot(path=str(SHOTS / "audience-ox-setdone-390.png"))
+            host.screenshot(path=str(SHOTS / "host-ox-setdone.png"))
             host.screenshot(path=str(SHOTS / "host-ox-manual-setdone.png"))
+            print("OK OX 세트 완료: /host 대형 '🏆 OX 퀴즈 최종 1~5등' 보드 · /remote 미니 무대 최종 순위 · /join 내 최종 순위 + TOP 5 표시")
             print("OK OX 수동 모드: 공개 후 자동 넘김 없음 → /host ▶ 다음 문제(10/10, 카운트다운 생략) → 세트 완료 표시")
 
             # /remote ▶ 다음 문제: 새 덱(1/10) → 2/10 → 3/10 연속 진행
@@ -740,6 +767,45 @@ def main():
             remote.click("#rmOxAutoNextBtn")
             remote.wait_for_function("document.querySelector('#rmOxAutoNextBtn').textContent.includes('ON')", timeout=2500)
             print("OK OX: manual custom question/answer/explanation editing still works")
+
+            # 8a-2. ⏭️ OX 자동 다음 문제 ON: 3연속 자동 진행(1/10 → 2/10 → 3/10) — 1번만 3초 카운트다운, 2번째부터 생략,
+            #       타이머 종료 시 자동 정답 공개(수동 버튼 없이) · 5초 뒤 자동 다음 문제 · /join 매 문제 재탭 성공
+            remote.click('#rmOxCatRow .ox-cat-pill[data-ox-cat="life"]')
+            remote.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
+            remote.fill("#rmOxDurCustom", "3")
+            remote.dispatch_event("#rmOxDurCustom", "change")
+            remote.wait_for_function("document.querySelector('#rmOxDurCustom')?.value === '3'", timeout=2500)
+            remote.click("#rmOxResetPointsBtn")
+            remote.wait_for_function("document.querySelector('#rmOxPointsTopRows')?.textContent.includes('아직 OX 포인트가 없어요')", timeout=2500)
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            for qi in (1, 2, 3):
+                host.wait_for_function(f"document.querySelector('.ox-deck-badge')?.textContent.includes('{qi}/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=4000 if qi == 1 else 9000)
+                aud.wait_for_selector("#audCountdown", state="hidden", timeout=2500)
+                aud.wait_for_function("!!document.querySelector('#btnOxO') && !document.querySelector('#btnOxO').disabled", timeout=4000)
+                ox_auto_q = host.locator(".ox-question").inner_text().strip()
+                aud.wait_for_function("document.querySelector('#audOxQuestion')?.textContent === " + json.dumps(ox_auto_q), timeout=2500)
+                ox_lay = aud.evaluate("""() => { const q = document.getElementById('audOxQuestion').getBoundingClientRect(); const o = document.getElementById('btnOxO').getBoundingClientRect(); return { h: Math.round(o.height), qBottom: Math.round(q.bottom), btnTop: Math.round(o.top), sh: document.documentElement.scrollHeight, ih: window.innerHeight }; }""")
+                assert 90 <= ox_lay["h"] <= 190 and ox_lay["qBottom"] <= ox_lay["btnTop"] + 2 and ox_lay["sh"] <= ox_lay["ih"] + 2, f"OX auto Q{qi} layout wrong: {ox_lay}"
+                aud.locator("#btnOxO").tap()
+                aud.wait_for_selector("#btnOxO.selected", timeout=2500)
+                assert "완료" in aud.locator("#audOxMsg").inner_text(), f"OX auto Q{qi} tap feedback missing"
+                # 수동 공개 버튼 없이 타이머 종료 → 자동 정답 공개
+                t_rev = time.monotonic()
+                host.wait_for_selector(".game-stage.gs-ended", timeout=6500)
+                assert time.monotonic() - t_rev >= 1.0, f"OX auto Q{qi} revealed suspiciously early"
+                assert host.locator(".ox-explain-box").count() == 1 and host.locator("#gsOxRankBoard").is_visible(), f"OX auto Q{qi} reveal UI missing"
+                ord_text = host.locator(".ox-order-line").inner_text()
+                assert "1번째" in ord_text and "초" in ord_text, f"OX auto Q{qi} reveal should show press order + response time: {ord_text}"
+                gains = host.locator("#gsOxRankBoard .orr-gain").all_inner_texts()
+                assert "+150P" in gains, f"OX auto Q{qi} 1st correct should get +150P: {gains}"
+                if qi < 3:
+                    host.wait_for_selector(".gs-autonext-banner", timeout=2500)
+                    host.wait_for_function(f"document.querySelector('.ox-deck-badge')?.textContent.includes('{qi + 1}/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=9000)
+                    assert host.locator("#countdownOverlay").is_hidden(), f"OX auto-next Q{qi + 1} must skip the 3s countdown"
+                    aud.wait_for_function("!!document.querySelector('#btnOxO') && !document.querySelector('#btnOxO').disabled", timeout=3000)
+            print("OK OX 자동 진행 3연속: 1/10 카운트다운 → 타이머 종료 시 자동 정답 공개(수동 버튼 없이) → 5초 뒤 2/10·3/10 카운트다운 없이 자동 시작 · 매 문제 /join 재탭 성공 · 1번째 정답 +150P 표시")
 
             # 8b. 🔤 초성 퀴즈: 6 카테고리 × 난이도(전체/하/중/상) 10문제 덱 + 포인트 + 자동 다음 문제
             host_pick_game(host, "chosung")
@@ -860,6 +926,66 @@ def main():
             remote.wait_for_function("document.querySelector('#rmChosungPointsTopRows')?.textContent.includes('아직 초성 포인트가 없어요')", timeout=2500)
             host.wait_for_function("document.querySelector('#chosungPointsTopRows')?.textContent.includes('아직 초성 포인트가 없어요')", timeout=2500)
             print("OK 초성: 커스텀 문제(ㅅㅇ 서울) 수동 진행 + 🔄 초성 포인트 초기화 버튼 동작")
+
+            # 8c. 🔤 초성 퀴즈 10문제 세트 풀 진행: 매 문제 입력 초기화·정답 제출 → 10/10 세트 완료 →
+            #     /host·/remote·/join 대형 '🏆 초성 퀴즈 최종 1~5등' 보드 + '새 세트 시작!' 이 1/10부터 다시 시작
+            remote.click("#rmChosungAutoNextBtn")
+            remote.wait_for_function("document.querySelector('#rmChosungAutoNextBtn').textContent.includes('OFF')", timeout=2500)
+            host.wait_for_function("document.querySelector('#chosungAutoNextBtn')?.textContent.includes('OFF')", timeout=2500)
+            remote.click('#rmCsCatRow .ox-cat-pill[data-cs-cat="animal"]')
+            remote.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
+            remote.click("#rmChosungResetPointsBtn")
+            remote.wait_for_function("document.querySelector('#rmChosungPointsTopRows')?.textContent.includes('아직 초성 포인트가 없어요')", timeout=2500)
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            for qi in range(1, 11):
+                if qi > 1:
+                    remote.wait_for_function(f"document.querySelector('#rmStart').textContent === '▶ 다음 문제 ({qi}/10)'", timeout=3000)
+                    remote.click("#rmStart")
+                host.wait_for_function(f"document.querySelector('.ox-deck-badge')?.textContent.includes('{qi}/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=4000)
+                aud.wait_for_function("!!document.querySelector('#audChosungInput') && !document.querySelector('#audChosungInput').disabled", timeout=4000)
+                cs_ans = remote.locator("#rmCsAnswer").input_value().strip()
+                assert cs_ans, f"chosung deck answer missing at {qi}/10"
+                aud.fill("#audChosungInput", cs_ans)
+                aud.click("#audChosungSubmit")
+                aud.wait_for_function("(document.querySelector('#audChosungMsg')?.textContent || '').includes('정답') || (document.querySelector('#audChosungMsg')?.textContent || '').includes('이미')", timeout=3000)
+                reveal_if_playing(host, remote)
+                host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            # 10/10 세트 완료
+            host.wait_for_selector(".gs-setdone-banner", timeout=2500)
+            host.wait_for_selector(".gs-final-title", timeout=2500)
+            assert "초성 퀴즈 최종 1~5등" in host.locator(".gs-final-title").inner_text(), host.locator(".gs-final-title").inner_text()
+            cs_final_text = host.locator("#gsChosungRankBoard").inner_text()
+            assert "초성 최종 1~5등" in cs_final_text and "초성 포인트 순위" in cs_final_text and "P" in cs_final_text and "🥇" in cs_final_text, cs_final_text
+            cs_box = host.locator("#gsChosungRankBoard").bounding_box()
+            st_box = host.locator(".stage-wrap").bounding_box()
+            assert cs_box and st_box and cs_box["y"] >= st_box["y"] and cs_box["y"] + cs_box["height"] <= st_box["y"] + st_box["height"] + 2, f"chosung final board should be fully visible in stage: {cs_box} vs {st_box}"
+            assert host.locator("#btnStart").inner_text() == "🔄 새 세트 시작!", host.locator("#btnStart").inner_text()
+            host.screenshot(path=str(SHOTS / "host-chosung-setdone.png"))
+            remote.wait_for_selector("#rmMiniStage .rms-final-rank", timeout=3000)
+            rm_cs_final = remote.locator("#rmMiniStage").inner_text()
+            assert "초성 최종 1~5등" in rm_cs_final and "P" in rm_cs_final and "정답" in rm_cs_final, rm_cs_final
+            assert "초성 최종 1~5등" in (remote.locator("#rmLiveNote").inner_text() + remote.locator("#rmRoundResults").inner_text())
+            remote.screenshot(path=str(SHOTS / "remote-chosung-setdone-390.png"))
+            aud.wait_for_selector("#audMyRank", timeout=3000)
+            cs_final_rank = aud.locator("#audMyRank").inner_text()
+            assert "내 초성 포인트" in cs_final_rank and "최종" in cs_final_rank and "위" in cs_final_rank and "P" in cs_final_rank, cs_final_rank
+            cs_final_card = aud.locator(".aud-result-card").inner_text()
+            assert "초성 최종 1~5등" in cs_final_card and "P" in cs_final_card, cs_final_card
+            aud.screenshot(path=str(SHOTS / "audience-chosung-setdone-390.png"))
+            print("OK 초성 10문제 세트 완주: 매 문제 /join 입력 초기화·정답 제출 → 10/10 세트 완료 → 대형 '🏆 초성 퀴즈 최종 1~5등' 보드 (host/remote/join) + '새 세트 시작' 버튼")
+            # 🔄 새 세트 시작!: 10/10에서 다시 시작하면 새 10문제 덱 1/10부터 시작 (마지막 문제에 멈추지 않음)
+            assert "🔄 새 세트 시작!" in remote.locator("#rmStart").inner_text(), remote.locator("#rmStart").inner_text()
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('1/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=4000)
+            assert "1/10" in remote.locator("#rmMiniStage").inner_text(), remote.locator("#rmMiniStage").inner_text()
+            print("OK 초성 '새 세트 시작!': 세트 완료 후 다시 시작하면 새 10문제 덱 1/10부터 (마지막 문제에 멈추지 않음)")
+            # 진행 중인 새 세트를 정리(종료)한 뒤 다음 게임 테스트로 이동 — 다른 게임 선택 시 확인창이 뜨지 않도록
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
 
             # 9. Decibel presets + fallback tap → Top 5 host (+ 📺 remote mini stage)
             remote.click('.remote-game-btn[data-game="decibel"]')

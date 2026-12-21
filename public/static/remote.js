@@ -359,7 +359,7 @@
         <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
         <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
       </div>`;
-    }).join("") : `<div class="opb-empty">아직 OX 포인트가 없어요. 정답을 맞히면 +100P~+150P!</div>`;
+    }).join("") : `<div class="opb-empty">아직 OX 포인트가 없어요. 먼저 정답을 맞히면 +150P!</div>`;
   }
 
   function updateNowAndButtons() {
@@ -426,6 +426,9 @@
     else if (st.phase === "ended") startLabel = "🔄 한 판 더 시작!";
     const qNext = quizNextInfo(st);
     if (qNext) startLabel = `▶ 다음 문제 (${qNext.pos}/${qNext.total})`;
+    else if (st.phase === "ended" && st.round && st.round.setComplete && (st.activeGame === "ox" || st.activeGame === "chosung")) {
+      startLabel = "🔄 새 세트 시작!";
+    }
     els.rmStart.textContent = startLabel;
 
     // Stop button
@@ -539,12 +542,14 @@
       const ranking = (st.oxRanking || []).slice(0, 5);
       const gains = r.pointsAwarded || {};
       const anyPts = (st.oxRanking || []).some(function (q) { return Number(q.points || 0) > 0; });
+      const oxOrdMap = {};
+      (r.correctOrder || []).forEach(function (o) { oxOrdMap[o.clientId] = o; });
       if (rv && r.autoNextAt) {
         oxExtra += `<div class="rl-autonext" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b class="rl-autonext-num" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
       }
-      if (anyPts) {
+      if (anyPts || (rv && r.setComplete)) {
         oxExtra += `<div class="rl-ox-points" id="rmOxPointsBoard">
-          <div class="rl-ox-points-head"><span>🏆 OX 포인트 순위</span><span class="rl-ox-pts-meta">세트 ${Number(st.oxRoundsPlayed) || 0}문제</span></div>
+          <div class="rl-ox-points-head"><span>🏆 OX 포인트 순위${r.setComplete ? " · 최종" : ""}</span><span class="rl-ox-pts-meta">세트 ${Number(st.oxRoundsPlayed) || 0}문제</span></div>
           ${ranking.map(function (q, i) {
             const g = rv ? Number(gains[q.clientId] || 0) : null;
             return `<div class="rl-ox-pr ${i === 0 ? "top" : ""}">
@@ -557,12 +562,13 @@
         </div>`;
       }
       out.extraHtml = oxExtra;
-      // /remote 결과(이번 라운드 결과 섹션): OX 포인트 순위 1~5등
-      if (anyPts) {
+      // /remote 결과(이번 라운드 결과 섹션): OX 포인트 순위 1~5등 (먼저 누른 순서·반응시간 함께 표시)
+      if (anyPts || (rv && r.setComplete)) {
         out.rows = ranking.map(function (q) {
           const g = rv ? Number(gains[q.clientId] || 0) : null;
+          const o = oxOrdMap[q.clientId];
           const metric = rv
-            ? `${Number(q.points || 0)}P (이번 ${g > 0 ? "+" + g + "P" : "+0P"})`
+            ? `${Number(q.points || 0)}P (이번 ${g > 0 ? "+" + g + "P" : "+0P"}${o ? ` · ${o.order}번째 · ${(Number(o.responseMs || 0) / 1000).toFixed(1)}초` : ""})`
             : `${Number(q.points || 0)}P`;
           return mkRow(q.clientId, pm, metric, {
             name: q.name, team: q.team,
@@ -612,7 +618,7 @@
       const csGains = r.pointsAwarded || {};
       const csPts = (st.chosungRanking || []).some(function (q) { return Number(q.points || 0) > 0; });
       if (r.revealed || isEnded) {
-        if (csPts) {
+        if (csPts || r.setComplete) {
           out.rows = csRanking.map(function (q) {
             const g = Number(csGains[q.clientId] || 0);
             return mkRow(q.clientId, pm, `${Number(q.points || 0)}P (이번 ${g > 0 ? "+" + g + "P" : "+0P"})`, {
@@ -627,9 +633,9 @@
       if (r.category || r.level || r.deckPos) {
         csExtra += `<div class="rl-ox-meta" style="margin-top:4px">${r.category ? `<span class="rl-ox-cat">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="rl-ox-pos">${r.deckPos}/${r.deckTotal || 10}번 문제</span>` : ""}</div>`;
       }
-      if (csPts) {
+      if (csPts || (isEnded && r.setComplete)) {
         csExtra += `<div class="rl-ox-points" id="rmChosungPointsBoard">
-          <div class="rl-ox-points-head"><span>🏆 초성 포인트 순위</span><span class="rl-ox-pts-meta">세트 ${Number(st.chosungRoundsPlayed) || 0}문제</span></div>
+          <div class="rl-ox-points-head"><span>🏆 초성 포인트 순위${r.setComplete ? " · 최종" : ""}</span><span class="rl-ox-pts-meta">세트 ${Number(st.chosungRoundsPlayed) || 0}문제</span></div>
           ${csRanking.map(function (q, i) {
             const g = (r.revealed || isEnded) ? Number(csGains[q.clientId] || 0) : null;
             return `<div class="rl-ox-pr ${i === 0 ? "top" : ""}">
@@ -1113,7 +1119,7 @@
             <span class="ox-autonext-sub">정답 공개 후 5초 뒤 다음 문제로 자동 넘김</span>
           </div>
           <button type="button" class="btn yellow block opb-reset" id="rmOxResetPointsBtn">🔄 OX 포인트 초기화 (새 세트 시작)</button>
-          <div class="small muted">정답 <b>+100P</b> · 빠른 정답 보너스 최대 <b>+50P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 세트 끝까지 참여!</div>
+          <div class="small muted">먼저 정답을 누른 순서대로 1번째 <b>+150P</b> · 2번째 <b>+120P</b> · 3번째 <b>+100P</b> · 4번째 이후 <b>+80P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
         </div>`;
     } else if (key === "chosung") {
       html += Q.chosungConfigHtml("rmCs", draft.chosung);
@@ -1232,11 +1238,21 @@
     }
     const key = state.activeGame;
     let cfg = {};
+    const setDone = state.phase === "ended" && state.round && !state.round.preview && state.round.setComplete;
     if (key === "clicker") cfg = { duration: draft.clicker.duration };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
-    else if (key === "ox") cfg = Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
-    else if (key === "chosung") cfg = Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
+    else if (key === "ox") {
+      // 🏁 세트 완료 후 "새 세트 시작": 새 10문제 덱을 뽑아 1/10부터 다시 시작!
+      const fresh = setDone && Q.oxFreshSetCfg ? Q.oxFreshSetCfg(draft.ox, state.round) : null;
+      if (fresh) { saveDraft(); if (lastCfgKey === "ox") renderConfig("ox"); }
+      cfg = fresh || Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
+    }
+    else if (key === "chosung") {
+      const fresh = setDone && Q.chosungFreshSetCfg ? Q.chosungFreshSetCfg(draft.chosung, state.round) : null;
+      if (fresh) { saveDraft(); if (lastCfgKey === "chosung") renderConfig("chosung"); }
+      cfg = fresh || Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
+    }
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
       if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");
     }).catch(function (e) { toast(e.message, "err"); });
@@ -1280,6 +1296,20 @@
       `${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}`;
   }
 
+  // 세트 완료 시 📺 라이브 미니 무대에 크게 보여 줄 최종 1~5등 보드 (OX · 초성 공용)
+  function oxFinalRankHtml(st, key) {
+    const ranking = ((key === "ox" ? st.oxRanking : st.chosungRanking) || []).slice(0, 5);
+    if (!ranking.length) return `<div class="rms-empty">이번 세트에 참가한 사람이 없어요.</div>`;
+    return ranking.map(function (x, i) {
+      return `<div class="rms-fr-row ${i === 0 ? "top" : ""}">
+        <span class="rms-fr-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+        <span class="rms-fr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="rms-fr-cnt">정답 ${Number(x.correct || 0)}개</span>
+        <b class="rms-fr-pts">${Number(x.points || 0)}P</b>
+      </div>`;
+    }).join("");
+  }
+
   function miniStageHtml(st, r, g) {
     const key = st.activeGame;
     const ended = st.phase === "ended";
@@ -1315,6 +1345,13 @@
       const ans = r.answer;
       const correctN = Object.keys(r.answers || {}).filter(function (cid) { return r.answers[cid] && r.answers[cid].correct === true; }).length;
       const meta = miniStageBadges(r);
+      if (r.setComplete) {
+        return `${endRibbon}
+          <div class="rms-head-row"><span class="rms-title">🏆 OX 최종 1~5등</span>${timer}</div>
+          <div class="rms-meta-line">🏁 ${r.deckTotal || 10}문제 세트 완료${revealed ? ` · 마지막 정답 <b>${ans || ""}</b>` : ""}</div>
+          <div class="rms-final-rank">${oxFinalRankHtml(st, "ox")}</div>
+          <div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등</div>`;
+      }
       return `${endRibbon}
         <div class="rms-head-row"><span class="rms-meta-row">${meta || `<span class="rms-title">⭕❌ OX 퀴즈</span>`}</span>${timer}</div>
         <div class="rms-ox-q">${escapeHtml(r.question || "")}</div>
@@ -1325,8 +1362,7 @@
         <div class="rms-meta-line"><span id="rmsOxAnswered">제출 ${r.answeredCount || 0}명</span>${revealed ? ` · 정답 <b>${ans || ""}</b> · 정답자 <b>${correctN}</b>명` : " · 정답 공개 대기 중…"}</div>
         ${revealed && r.explain ? `<div class="rms-explain">💡 ${escapeHtml(r.explain)}</div>` : ""}
         ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b id="rmsAutoNext" data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
-        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10}) · 아래 ▶ 다음 문제 버튼을 누르세요</div>` : ""}
-        ${r.setComplete ? `<div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등</div>` : ""}`;
+        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10}) · 아래 ▶ 다음 문제 버튼을 누르세요</div>` : ""}`;
     }
 
     if (key === "chosung") {
@@ -1336,6 +1372,13 @@
         return { cid: cid, text: s.text || "", correct: !!s.correct, at: Number(s.at) || 0 };
       }).sort(function (a, b) { return b.at - a.at; }).slice(0, 6);
       const meta = miniStageBadges(r);
+      if (r.setComplete) {
+        return `${endRibbon}
+          <div class="rms-head-row"><span class="rms-title">🏆 초성 최종 1~5등</span>${timer}</div>
+          <div class="rms-meta-line">🏁 ${r.deckTotal || 10}문제 세트 완료${revealed && r.answer ? ` · 마지막 정답 <b>${escapeHtml(r.answer)}</b>` : ""}</div>
+          <div class="rms-final-rank">${oxFinalRankHtml(st, "chosung")}</div>
+          <div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등</div>`;
+      }
       return `${endRibbon}
         <div class="rms-head-row"><span class="rms-meta-row">${meta || `<span class="rms-title">🔤 초성 퀴즈</span>`}</span>${timer}</div>
         <div class="rms-cs-chars">${escapeHtml(r.chosung || "")}</div>
@@ -1346,8 +1389,7 @@
           return `<span class="rms-chip ${s.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(s.text)}${s.correct ? " ✓" : " …"}</span>`;
         }).join("")}</div>
         ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b id="rmsAutoNext" data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
-        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10}) · 아래 ▶ 다음 문제 버튼을 누르세요</div>` : ""}
-        ${r.setComplete ? `<div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등</div>` : ""}`;
+        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10}) · 아래 ▶ 다음 문제 버튼을 누르세요</div>` : ""}`;
     }
 
     if (key === "lucky") {
