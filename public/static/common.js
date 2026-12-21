@@ -1,0 +1,302 @@
+/* 🎮 MC 송명인 QR 레크리에이션 — shared browser utilities */
+(function () {
+  "use strict";
+
+  const TEAM_NAMES = { A: "레드팀", B: "블루팀" };
+  const GAMES = [
+    { key: "clicker", icon: "⚡", name: "광클 배틀", tag: "스피드", desc: "10~15초 동안 가장 빠르게 연타 배틀!", help: "호스트가 시작하면 초록색 버튼을 미친 듯이 연타하세요!", color: "#facc15" },
+    { key: "ox", icon: "⭕❌", name: "OX 퀴즈", tag: "퀴즈", desc: "호스트가 출제한 문제를 O/X로 맞히고 빠른 정답 보너스까지!", help: "문제를 읽고 O 또는 X를 빠르게 선택하세요. 정답자 전원 +30점, 가장 빠른 정답자는 추가 보너스!", color: "#38bdf8" },
+    { key: "chosung", icon: "🔤", name: "초성 퀴즈", tag: "퀴즈", desc: "초성과 힌트를 보고 선착순으로 정답을 입력!", help: "화면의 초성과 힌트를 보고 정답을 입력하세요. 먼저 맞힌 사람이 당첨!", color: "#fb923c" },
+    { key: "lucky", icon: "🎲", name: "럭키 드로우", tag: "추첨", desc: "접속자 중 룰렛으로 당첨자를 뽑고 +200점!", help: "룰렛이 멈추면 당첨! 당첨자에게는 +200점이 지급됩니다.", color: "#c084fc" },
+    { key: "balloon", icon: "🎈", name: "풍선 터뜨리기", tag: "협동", desc: "제한 시간 안에 펌프질! 100% 도달 시 팡! 시간 설정 가능.", help: "펌프질 버튼을 눌러 풍선 압력을 100%로 만들거나, 제한 시간 안에 가장 많이 펌프질하세요!", color: "#f472b6" },
+    { key: "reaction", icon: "⏱️", name: "눈감고 10초", tag: "감각", desc: "타이머가 3초 후 사라져요. 10.00초에 가장 가까운 승리!", help: "처음 3초 동안 타이머를 본 뒤 사라집니다. 시작부터 10.00초라고 생각될 때 STOP을 누르세요!", color: "#2dd4bf" },
+    { key: "stroop", icon: "🎨", name: "색깔 눈치 게임", tag: "집중", desc: "글자의 뜻이 아니라 글자의 색과 같은 버튼을 빠르게!", help: "글자의 뜻에 속지 말고, 글자가 칠해진 '색'과 같은 색 버튼을 빠르게 누르세요!", color: "#f87171" },
+    { key: "race", icon: "🏃", name: "경품 달리기 추첨", tag: "추첨", desc: "참가자들이 트랙을 달려 먼저 결승선을 통과한 1~3등 당첨!", help: "트랙 위의 내 이름을 찾아 응원하세요! 먼저 결승선을 통과한 참가자가 당첨됩니다.", color: "#4ade80" },
+    { key: "dog", icon: "🐶", name: "강아지 부르기", tag: "소리", desc: "마이크 데시벨로 강아지를 부르거나 버튼 연타로 도전!", help: "마이크를 켜고 강아지를 크게 부르거나, 조용한 곳에서는 멍멍 버튼을 연타하세요!", color: "#fbbf24" },
+    { key: "kart", icon: "🏎️", name: "팀 카트 레이스", tag: "팀전", desc: "좌·우 3레인에서 부스터와 장애물을 피해 결승선까지!", help: "좌/우 버튼으로 3개 레인을 달리며 부스터를 줍고 장애물을 피하세요! 🚀 부스터는 3.5초마다 충전!", color: "#60a5fa" },
+    { key: "snowball", icon: "❄️", name: "눈싸움", tag: "타이밍", desc: "꾹 눌러 충전하고 발사! 움직이는 골든존에 맞히면 슈퍼 눈덩이!", help: "버튼을 꾹 눌러 힘을 충전하고 손을 떼어 발사! 움직이는 골든존(±4)에 맞히면 +40점!", color: "#a5f3fc" },
+    { key: "bowling", icon: "🎳", name: "볼링", tag: "스와이프", desc: "3프레임 스와이프/터치 볼링으로 핀을 무너뜨려라!", help: "레인을 위로 스와이프! 좌우 각도와 힘이 핀을 쓰러뜨립니다. 3프레임 동안 최다 핀을 노리세요!", color: "#fdba74" },
+    { key: "decibel", icon: "📢", name: "데시벨 배틀", tag: "소리", desc: "마이크로 가장 큰 소리를 내어 최고 데시벨 Top 5에 도전!", help: "마이크를 켜고 가장 큰 소리를 질러 최고 dB를 기록하세요! 1~5등에게 150/120/100/80/60점!", color: "#e879f9" },
+  ];
+  const GAME_MAP = {};
+  GAMES.forEach(function (g) { GAME_MAP[g.key] = g; });
+
+  function teamName(t) { return TEAM_NAMES[t] || "개인"; }
+  function teamClass(t) { return t === "B" ? "team-b" : "team-a"; }
+
+  function escapeHtml(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function formatClock(date) {
+    const d = date || new Date();
+    return d.toLocaleTimeString("ko-KR", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function formatSec(totalSec) {
+    const s = Math.max(0, Math.ceil(totalSec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m > 0 ? `${m}:${String(r).padStart(2, "0")}` : `${r}초`;
+  }
+
+  function formatSecPrecise(totalSec, digits) {
+    if (totalSec < 0) totalSec = 0;
+    return totalSec.toFixed(digits == null ? 2 : digits) + "초";
+  }
+
+  function normalizeNickname(name) {
+    return String(name || "").replace(/\s+/g, " ").trim().slice(0, 12);
+  }
+
+  function getOrCreateClientId() {
+    try {
+      let id = localStorage.getItem("qrrec_client_id");
+      if (!id || id.length < 8) {
+        id = "c-" + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "") : Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+        localStorage.setItem("qrrec_client_id", id);
+      }
+      return id;
+    } catch (e) {
+      return "c-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+    }
+  }
+
+  function joinUrl() {
+    return location.origin + "/join";
+  }
+
+  function qrUrl(text, cacheBust) {
+    return "/api/qr.png?text=" + encodeURIComponent(text) + (cacheBust ? "&_=" + Date.now() : "");
+  }
+
+  /* 10 bowling pins arranged 1-2-3-4 (front to back) */
+  function pinDeckHtml(remaining, extraClass) {
+    const rem = new Set((remaining || []).map(Number));
+    const rows = [[0], [1, 2], [3, 4, 5], [6, 7, 8, 9]];
+    let html = `<div class="pin-deck ${extraClass || ""}">`;
+    rows.forEach(function (row) {
+      html += '<div class="pin-row">';
+      row.forEach(function (idx) {
+        const standing = rem.has(idx);
+        html += `<span class="pin ${standing ? "pin-up" : "pin-down"}" data-pin="${idx}"></span>`;
+      });
+      html += "</div>";
+    });
+    html += "</div>";
+    return html;
+  }
+
+  function placementText(place) {
+    const n = Number(place);
+    return n + "위";
+  }
+
+  const LOTTO_COLORS = [
+    { bg: "#f6c90e", fg: "#211800", ring: "#fff3a8" },
+    { bg: "#2f7df6", fg: "#ffffff", ring: "#b7d4ff" },
+    { bg: "#ff5a6e", fg: "#ffffff", ring: "#ffc2ca" },
+    { bg: "#2f3b4c", fg: "#ffffff", ring: "#9ca9bd" },
+    { bg: "#28b463", fg: "#ffffff", ring: "#a9f0c4" },
+    { bg: "#ff8a2f", fg: "#2a1300", ring: "#ffd0a6" },
+    { bg: "#9b5de5", fg: "#ffffff", ring: "#d8bfff" },
+    { bg: "#18b8d4", fg: "#03202a", ring: "#a6efff" },
+  ];
+  function lottoColor(n) {
+    const num = Math.max(1, Math.abs(Number(n) || 1));
+    return LOTTO_COLORS[(num - 1) % LOTTO_COLORS.length];
+  }
+  function lottoBallHtml(n, cls, label) {
+    const c = lottoColor(n);
+    return `<span class="lotto-ball ${cls || ""}" style="--ball-bg:${c.bg};--ball-fg:${c.fg};--ball-ring:${c.ring}">${escapeHtml(label != null ? label : "#" + n)}</span>`;
+  }
+
+  function getTeamColors() {
+    return { A: "#ff4d6d", B: "#3b9dff" };
+  }
+
+  function toast(text, kind, ms) {
+    let host = document.getElementById("toast");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "toast";
+      host.className = "toast-host";
+      document.body.appendChild(host);
+    }
+    const el = document.createElement("div");
+    el.className = "toast " + (kind || "info");
+    el.textContent = text;
+    host.appendChild(el);
+    requestAnimationFrame(() => el.classList.add("show"));
+    setTimeout(() => {
+      el.classList.remove("show");
+      setTimeout(() => el.remove(), 260);
+    }, ms || 2600);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* fallback */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  /* ------------------------------------------------------------------ WebSocket RPC client */
+  class RT {
+    constructor() {
+      this.ws = null;
+      this.connected = false;
+      this._id = 0;
+      this._pending = new Map();
+      this._handlers = new Map();
+      this._opts = null;
+      this._reconnectTimer = null;
+      this._manualClose = false;
+      this._retry = 0;
+      this._everOpened = false;
+    }
+
+    on(type, fn) {
+      if (!this._handlers.has(type)) this._handlers.set(type, []);
+      this._handlers.get(type).push(fn);
+      return this;
+    }
+
+    _emit(type, data) {
+      const fns = this._handlers.get(type);
+      if (!fns) return;
+      fns.forEach(function (fn) {
+        try { fn(data); } catch (e) { console.error("handler", type, e); }
+      });
+    }
+
+    connect(opts) {
+      this._opts = Object.assign({ role: "audience", pin: "" }, opts || {});
+      this._manualClose = false;
+      return new Promise((resolve, reject) => {
+        this._open(resolve, reject);
+      });
+    }
+
+    _open(resolve, reject) {
+      const opts = this._opts;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      let url = `${proto}//${location.host}/ws?role=${encodeURIComponent(opts.role || "audience")}`;
+      if (opts.pin) url += `&pin=${encodeURIComponent(opts.pin)}`;
+      let ws;
+      try { ws = new WebSocket(url); } catch (e) { reject(e); return; }
+      this.ws = ws;
+      let settled = false;
+
+      ws.onopen = () => {
+        this.connected = true;
+        this._retry = 0;
+        this._emit("connection", { connected: true, reconnected: this._everOpened });
+        this._everOpened = true;
+        // flush queued notifications
+        const q = this._queue || [];
+        this._queue = [];
+        q.forEach((s) => { try { ws.send(s); } catch (e) {} });
+        if (!settled) { settled = true; resolve(); }
+      };
+
+      ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ack" && msg.reqId != null) {
+          const p = this._pending.get(msg.reqId);
+          if (p) {
+            this._pending.delete(msg.reqId);
+            clearTimeout(p.timer);
+            p.resolve(msg);
+          }
+          return;
+        }
+        this._emit(msg.type, msg);
+      };
+
+      ws.onerror = () => { /* onclose follows */ };
+
+      ws.onclose = (ev) => {
+        this.connected = false;
+        this._emit("connection", { connected: false, code: ev.code });
+        if (!settled) { settled = true; reject(new Error("connection closed")); }
+        // reject all pending RPCs
+        for (const [id, p] of this._pending) {
+          clearTimeout(p.timer);
+          p.reject(new Error("연결이 끊어졌어요."));
+        }
+        this._pending.clear();
+        if (this._manualClose || !this._opts || this._opts.autoReconnect === false) return;
+        // Auth failures (e.g. wrong remote PIN) must not loop.
+        if (ev.code === 4401) {
+          this._emit("auth:fail", { code: ev.code });
+          return;
+        }
+        clearTimeout(this._reconnectTimer);
+        const delay = Math.min(4000, 500 + this._retry * 650);
+        this._retry += 1;
+        this._reconnectTimer = setTimeout(() => { this._open(null, null); }, delay);
+      };
+    }
+
+    close() {
+      this._manualClose = true;
+      clearTimeout(this._reconnectTimer);
+      if (this.ws) { try { this.ws.close(); } catch (e) {} }
+    }
+
+    sendRaw(obj) {
+      const text = JSON.stringify(obj);
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(text);
+        return true;
+      }
+      if (!this._queue) this._queue = [];
+      if (this._queue.length < 40) this._queue.push(text);
+      return false;
+    }
+
+    rpc(type, payload, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          reject(new Error("서버에 연결되어 있지 않아요."));
+          return;
+        }
+        const reqId = "r" + (++this._id) + "-" + Date.now().toString(36);
+        const timer = setTimeout(() => {
+          this._pending.delete(reqId);
+          reject(new Error("응답 시간이 초과되었어요."));
+        }, timeoutMs || 7000);
+        this._pending.set(reqId, { resolve, reject, timer });
+        this.ws.send(JSON.stringify(Object.assign({}, payload || {}, { type, reqId })));
+      });
+    }
+
+    notify(type, payload) {
+      this.sendRaw(Object.assign({}, payload || {}, { type }));
+    }
+  }
+
+  window.QRRec = {
+    TEAM_NAMES, GAMES, GAME_MAP, teamName, teamClass, escapeHtml, formatClock, formatSec, formatSecPrecise,
+    normalizeNickname, getOrCreateClientId, joinUrl, qrUrl, pinDeckHtml, placementText,
+    getTeamColors, toast, copyText, RT, LOTTO_COLORS, lottoColor, lottoBallHtml,
+  };
+})();

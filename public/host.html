@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>무대 전광판 · MC 송명인 QR 레크리에이션</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="host-body">
+  <button id="btnStageExit" class="stage-exit-btn" type="button">✕ 무대만 보기 종료</button>
+
+  <header class="host-header">
+    <div class="brand-wrap">
+      <span class="brand-kicker">🎮 LIVE RECREATION STAGE</span>
+      <input id="brandInput" class="brand-input" maxlength="48" value="MC 송명인 QR 레크리에이션" aria-label="무대 제목 수정" title="클릭해서 무대 제목을 바꿀 수 있어요">
+    </div>
+    <div class="header-stats">
+      <div class="stat-chip"><span class="label">접속</span><b id="liveCount">0</b></div>
+      <div class="stat-chip"><span class="label">누적</span><b id="totalCount">0</b></div>
+      <div class="header-clock" id="headerClock">--:--:--</div>
+    </div>
+    <div class="mode-toggle" aria-label="개인전/팀전 전환">
+      <button type="button" data-mode="individual" id="modeIndividual" class="active">👤 개인전</button>
+      <button type="button" data-mode="team" id="modeTeam">👥 팀전</button>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="hdr-btn remote" id="btnRemote">📱 리모컨 연결</button>
+      <button type="button" class="hdr-btn demo" id="btnDemo">🤖 시연 참가자 ON</button>
+      <button type="button" class="hdr-btn" id="btnQr">🔍 QR 크게 보기</button>
+      <button type="button" class="hdr-btn" id="btnBoard">📋 자유 보드</button>
+      <button type="button" class="hdr-btn on" id="btnDanmaku">💬 탄막 ON</button>
+      <button type="button" class="hdr-btn" id="btnClearDanmaku">🧹 탄막 지우기</button>
+      <button type="button" class="hdr-btn on" id="btnSound">🔊 효과음 ON</button>
+      <button type="button" class="hdr-btn" id="btnStageOnly">🎬 무대만 보기</button>
+      <button type="button" class="hdr-btn" id="btnFullscreen">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="host-shell" id="hostShell">
+    <section class="stage-column">
+      <div class="stage-wrap">
+        <div id="hostStage" class="stage-pane"></div>
+        <div id="danmakuLayer" class="danmaku-layer"></div>
+        <div id="freeBoardLayer" class="free-board-layer hidden"></div>
+        <div id="countdownOverlay" class="countdown-overlay hidden"></div>
+      </div>
+    </section>
+
+    <aside class="host-sidebar" id="sidebar">
+      <div class="side-card">
+        <div class="side-head">
+          <h3>🏆 실시간 순위</h3>
+          <span class="side-meta" id="lbMeta">개인전 · 상위 10명</span>
+        </div>
+        <div id="leaderboardList" class="lb-list"></div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-head">
+          <h3>🎮 게임 선택 <span class="side-meta" style="display:inline">13종</span></h3>
+          <span class="side-meta">탭하면 무대에 미리보기</span>
+        </div>
+        <div id="gamesGrid" class="games-grid"></div>
+      </div>
+
+      <div class="side-card">
+        <div id="configPanel" class="config-panel"></div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-head">
+          <h3>🕹 진행 컨트롤</h3>
+          <span class="side-meta" id="progressMeta">대기 중</span>
+        </div>
+        <div class="progress-panel">
+          <div class="progress-row">
+            <span class="pr-label">당첨 인원</span>
+            <div class="seg" id="winnerCountSeg">
+              <button type="button" data-wc="1" class="active">1명</button>
+              <button type="button" data-wc="2">2명</button>
+              <button type="button" data-wc="3">3명</button>
+            </div>
+          </div>
+          <label class="tinytoggle">
+            <span>이미 뽑힌 사람 제외 <span class="muted small">(추첨 게임)</span></span>
+            <input type="checkbox" id="excludeWinnersToggle">
+            <span class="tiny-switch"></span>
+          </label>
+          <div id="liveRoundControls" class="live-round-controls"></div>
+          <div class="progress-grid">
+            <button type="button" class="btn primary wide" id="btnStart">🏁 시작 / 출발!</button>
+            <button type="button" class="btn" id="btnDeselect">게임 선택 해제</button>
+            <button type="button" class="btn danger-outline" id="btnResetWinners">🧹 당첨자 초기화</button>
+            <button type="button" class="btn danger-outline" id="btnResetScores">점수 초기화</button>
+            <button type="button" class="btn ghost" id="btnResetAll">전체 초기화</button>
+          </div>
+          <div class="config-note" id="roundInfoNote">게임을 선택하면 진행 방법과 설정이 여기에 표시됩니다.</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="host-footer">
+    <img id="miniQr" class="mini-qr" alt="참가 QR 코드" title="클릭하면 크게 보기">
+    <div class="footer-join">
+      <div class="fj-label">📱 관객 참여 주소</div>
+      <div class="fj-url"><span id="footerJoinUrl">/join</span><button type="button" id="btnCopyJoin">복사</button></div>
+      <div class="footer-qr-hint">QR을 찍으면 바로 관객 컨트롤러가 열려요</div>
+    </div>
+    <div id="participantChips" class="chip-strip"></div>
+  </footer>
+
+  <!-- QR modal -->
+  <div class="modal-backdrop hidden" id="qrModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🔍 참가 QR 크게 보기</h2>
+        <button type="button" class="modal-close" data-close="qrModal">✕</button>
+      </div>
+      <div class="qr-modal-body">
+        <div class="qr-big-title" id="qrModalTitle">MC 송명인 QR 레크리에이션</div>
+        <div class="qr-big-frame"><img id="qrModalImg" alt="관객 참여 QR 코드"></div>
+        <div class="qr-big-url" id="qrModalUrl"></div>
+        <div class="config-row" style="justify-content:center">
+          <button type="button" class="btn sm cyan" id="btnQrCopy">주소 복사</button>
+          <button type="button" class="btn sm" data-close="qrModal">닫기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remote modal -->
+  <div class="modal-backdrop hidden" id="remoteModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>📱 MC 모바일 리모컨 연결</h2>
+        <button type="button" class="modal-close" data-close="remoteModal">✕</button>
+      </div>
+      <div class="remote-modal-row">
+        <div class="qr-big-frame" style="width:min(100%,270px)"><img id="remoteModalImg" alt="모바일 리모컨 QR 코드"></div>
+        <div style="flex:1;min-width:210px;display:flex;flex-direction:column;gap:9px">
+          <p style="margin:0;font-size:14px;font-weight:800;line-height:1.55;word-break:keep-all">스마트폰으로 QR을 찍거나 아래 주소를 열어 <b>/remote</b> 리모컨을 연결하세요. 무대에 나가서도 한 손으로 게임 시작·종료·퀴즈 출제·화면 전환을 바로 조작할 수 있어요.</p>
+          <div class="qr-big-url" id="remoteModalUrl"></div>
+          <div class="remote-pin-badge">🔐 리모컨 PIN <b id="remotePinBadge">••••</b></div>
+          <div class="config-row">
+            <button type="button" class="btn sm cyan" id="btnRemoteCopy">리모컨 주소 복사</button>
+            <a class="btn sm" id="btnRemoteOpen" href="/remote" target="_blank" rel="noopener">새 탭에서 열기</a>
+          </div>
+          <div class="config-note">기본 PIN은 <b>1234</b>이며, 배포 시 환경변수 <b>HOST_PIN</b>으로 바꿀 수 있습니다.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast-host"></div>
+  <script src="/static/common.js"></script>
+  <script src="/static/host.js"></script>
+</body>
+</html>

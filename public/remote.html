@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070a18">
+  <title>MC 모바일 리모컨 · MC 송명인 QR 레크리에이션</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="remote-body">
+  <!-- PIN gate -->
+  <section id="pinScreen" class="remote-pin-screen">
+    <div class="remote-pin-card">
+      <div class="rp-icon">📱</div>
+      <h1>MC 모바일 리모컨</h1>
+      <p>무대 전광판(<b>/host</b>)과 실시간으로 연결됩니다.<br>리모컨 PIN을 입력해 주세요.</p>
+      <form id="pinForm" autocomplete="off">
+        <input type="password" id="pinInput" class="pin-input" inputmode="numeric" maxlength="12" placeholder="••••" aria-label="리모컨 PIN">
+        <button type="submit" class="btn primary block" style="min-height:52px;font-size:17px;border-radius:14px;margin-top:10px">🔓 리모컨 연결</button>
+      </form>
+      <div id="pinError" class="mic-status err" style="display:none;text-align:left;margin-top:12px"><span class="ms-dot"></span><span id="pinErrorText">PIN이 올바르지 않습니다.</span></div>
+      <div class="join-note" style="text-align:left">기본 PIN은 <b style="color:#ffe28a">1234</b>입니다. 배포 시 환경변수 <b>HOST_PIN</b>으로 변경하세요.</div>
+    </div>
+  </section>
+
+  <!-- Remote controller -->
+  <div id="remoteShell" class="remote-shell hidden">
+    <header class="remote-head">
+      <div class="remote-brand">
+        <div class="rb-kicker">🎮 MC REMOTE · LIVE</div>
+        <h1 id="remoteTitle">MC 송명인 QR 레크리에이션</h1>
+      </div>
+      <div class="remote-conn"><span class="conn-dot" id="remoteConnDot"></span><span id="remoteConnText">연결됨</span></div>
+    </header>
+
+    <div class="remote-status">
+      <div class="rs-tile cyan"><div class="rs-label">접속 관객</div><div class="rs-value" id="rsLive">0</div></div>
+      <div class="rs-tile yellow"><div class="rs-label">현재 타이머</div><div class="rs-value" id="rsTimer">—</div></div>
+      <div class="rs-tile pink"><div class="rs-label">진행 상태</div><div class="rs-value smalltext" id="rsPhase">대기 중</div></div>
+    </div>
+
+    <div class="remote-now">
+      <div class="rn-left">
+        <div class="rn-icon" id="rnIcon">🎮</div>
+        <div class="rn-text">
+          <div class="rn-name" id="rnName">게임을 선택하세요</div>
+          <div class="rn-state" id="rnState">아래 13개 게임 중 하나를 누르면 무대에 미리보기가 떠요</div>
+        </div>
+      </div>
+      <div class="rn-phase" id="rnPhase">IDLE</div>
+    </div>
+
+    <div class="remote-action-bar">
+      <button type="button" class="btn primary" id="rmStart">🏁 시작 / 출발!</button>
+      <button type="button" class="btn red stop" id="rmStop" disabled>⏹ 종료</button>
+    </div>
+    <div class="remote-two">
+      <button type="button" class="btn" id="rmDeselect">게임 선택 해제</button>
+      <button type="button" class="btn" id="rmNext">🔄 다음 라운드</button>
+    </div>
+
+    <section class="remote-section">
+      <h2>🎮 게임 선택 <span class="rs-meta">13종 · 탭 1번으로 무대 전환</span></h2>
+      <div id="rmGames" class="remote-games"></div>
+      <div id="rmConfig" class="remote-config"></div>
+    </section>
+
+    <section class="remote-section">
+      <h2>🎯 진행 설정 <span class="rs-meta" id="rmConfigMeta">당첨 인원 · 제외</span></h2>
+      <div class="gauge-label" style="margin-bottom:5px"><span>당첨 인원</span><span></span></div>
+      <div class="seg" id="rmWinnerSeg" style="width:100%;margin-bottom:7px">
+        <button type="button" data-wc="1" class="active" style="flex:1">1명</button>
+        <button type="button" data-wc="2" style="flex:1">2명</button>
+        <button type="button" data-wc="3" style="flex:1">3명</button>
+      </div>
+      <label class="tinytoggle">
+        <span>이미 뽑힌 사람 제외 <span class="muted small">(추첨 게임)</span></span>
+        <input type="checkbox" id="rmExcludeToggle">
+        <span class="tiny-switch"></span>
+      </label>
+    </section>
+
+    <section class="remote-section">
+      <h2>🖥 무대 화면 · 사운드 <span class="rs-meta">PC /host에 즉시 반영</span></h2>
+      <div class="remote-toggles">
+        <button type="button" class="remote-toggle" data-ui="stageOnly" id="rmTStageOnly"><span>🎬 무대만 보기</span><span class="rt-dot"></span></button>
+        <button type="button" class="remote-toggle" data-ui="qrBig" id="rmTQrBig"><span>🔍 QR 크게 보기</span><span class="rt-dot"></span></button>
+        <button type="button" class="remote-toggle" data-ui="freeBoard" id="rmTFreeBoard"><span>📋 자유 보드</span><span class="rt-dot"></span></button>
+        <button type="button" class="remote-toggle" data-ui="danmakuOn" id="rmTDanmaku"><span>💬 탄막 ON/OFF</span><span class="rt-dot"></span></button>
+        <button type="button" class="remote-toggle" data-ui="soundOn" id="rmTSound"><span>🔊 효과음 ON/OFF</span><span class="rt-dot"></span></button>
+        <button type="button" class="remote-toggle" id="rmClearDanmaku"><span>🧹 탄막 지우기</span><span>🧹</span></button>
+        <button type="button" class="remote-toggle" id="rmModeToggle"><span>👤/👥 개인전↔팀전</span><span id="rmModeNow" style="font-size:10px;color:var(--cyan)">개인전</span></button>
+        <button type="button" class="remote-toggle" id="rmShowQrNow"><span>📱 관객 QR 모달</span><span>📷</span></button>
+        <button type="button" class="remote-toggle" id="rmTDemo"><span>🤖 시연 참가자 ON/OFF</span><span class="rt-dot"></span></button>
+      </div>
+    </section>
+
+    <section class="remote-section">
+      <h2>🧹 초기화</h2>
+      <div class="remote-two" style="margin-bottom:0">
+        <button type="button" class="btn danger-outline" id="rmResetWinners">🧹 당첨자 목록 초기화</button>
+        <button type="button" class="btn danger-outline" id="rmResetScores">점수 초기화</button>
+      </div>
+    </section>
+
+    <section class="remote-section">
+      <h2>🏆 실시간 TOP 5 <span class="rs-meta" id="rmLbMeta">개인전</span></h2>
+      <div id="rmLeaderboard" class="remote-leaderboard"></div>
+    </section>
+
+    <div class="remote-hint">💡 PC에서는 <b>/host</b>, 관객은 <b>/join</b>을 엽니다. 이 리모컨의 모든 조작은 연결된 무대와 관객 화면에 실시간 반영됩니다.</div>
+  </div>
+
+  <div id="toast" class="toast-host"></div>
+  <script src="/static/common.js"></script>
+  <script src="/static/remote.js"></script>
+</body>
+</html>

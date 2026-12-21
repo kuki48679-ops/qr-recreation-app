@@ -1,0 +1,1554 @@
+/* ==========================================================================
+   🎮 MC 송명인 QR 레크리에이션 — Stage Host Console
+   ========================================================================== */
+(function () {
+  "use strict";
+  const Q = window.QRRec;
+  const { GAMES, GAME_MAP, escapeHtml, teamName, qrUrl, joinUrl, formatSec, formatClock, toast } = Q;
+  const clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+  const rt = new Q.RT();
+  let state = null;
+  let serverOffset = 0;
+  let prevPhase = null;
+  let prevGame = null;
+  let lastConfigKey = "__none__";
+  let lastStageBoardSig = "";
+  let lastRoundControlsHtml = "";
+  let boardMessages = [];
+  let lastClearSeq = 0;
+  let danmakuCount = 0;
+  let lottoRaf = 0;
+  let lottoCanvasState = null;
+  let stageHtmlCache = "";
+
+  // Countdown & local ticker state
+  let lastCdNum = null;
+  let lastCdGame = null;
+  let startFlashUntil = 0;
+  let reactionRenderedFor = null;
+
+  // Local drafts for game config (persisted so the MC's inputs survive reload)
+  const DRAFT_KEY = "qrrec_host_draft_v1";
+  let draft = {
+    clicker: { duration: 12 },
+    ox: { question: "", answer: "O" },
+    chosung: { chosung: "", hint: "", answer: "" },
+    balloon: { duration: 30 },
+    decibel: { duration: 15 },
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+    if (saved && typeof saved === "object") {
+      Object.keys(draft).forEach(function (k) {
+        if (saved[k] && typeof saved[k] === "object") draft[k] = Object.assign(draft[k], saved[k]);
+      });
+    }
+  } catch (e) { /* ignore */ }
+  function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) {} }
+
+  // AudioContext (created lazily on user gesture)
+  let audioCtx = null;
+  function ensureAudio() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx) {
+      try { audioCtx = new AC(); } catch (e) { return null; }
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(function () {});
+    return audioCtx;
+  }
+  document.addEventListener("pointerdown", function () { ensureAudio(); }, { passive: true });
+
+  function soundOn() { return !state || !state.ui || state.ui.soundOn !== false; }
+
+  function sfxTone(ctx, freq, start, dur, type, vol, endFreq) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type || "sine";
+    osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+    if (endFreq) osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), ctx.currentTime + start + dur);
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime + start);
+    gain.gain.exponentialRampToValueAtTime(vol || 0.16, ctx.currentTime + start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + start + dur);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(ctx.currentTime + start);
+    osc.stop(ctx.currentTime + start + dur + 0.03);
+  }
+
+  function sfxNoise(ctx, start, dur, vol, filterFreq) {
+    const sr = ctx.sampleRate;
+    const len = Math.max(1, Math.floor(sr * dur));
+    const buf = ctx.createBuffer(1, len, sr);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.value = vol || 0.18;
+    if (filterFreq) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = filterFreq;
+      src.connect(filter).connect(gain).connect(ctx.destination);
+    } else {
+      src.connect(gain).connect(ctx.destination);
+    }
+    src.start(ctx.currentTime + start);
+  }
+
+  function playSfx(kind, arg) {
+    if (!soundOn()) return;
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    try {
+      if (kind === "cd3") sfxTone(ctx, 523.25, 0, 0.16, "sine", 0.22);
+      else if (kind === "cd2") sfxTone(ctx, 659.25, 0, 0.16, "sine", 0.22);
+      else if (kind === "cd1") sfxTone(ctx, 783.99, 0, 0.16, "sine", 0.22);
+      else if (kind === "go") {
+        sfxTone(ctx, 1046.5, 0, 0.42, "triangle", 0.24);
+        sfxTone(ctx, 1318.5, 0.04, 0.42, "triangle", 0.16);
+      } else if (kind === "start") {
+        sfxTone(ctx, 360, 0, 0.25, "sine", 0.14, 820);
+      } else if (kind === "win") {
+        [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach(function (f, i) {
+          sfxTone(ctx, f, i * 0.085, 0.34, "triangle", 0.14);
+        });
+      } else if (kind === "buzz") {
+        sfxTone(ctx, 190, 0, 0.44, "sawtooth", 0.14, 130);
+      } else if (kind === "pop") {
+        sfxNoise(ctx, 0, 0.26, 0.32, 2200);
+        sfxTone(ctx, 150, 0, 0.22, "sine", 0.26, 48);
+      } else if (kind === "gold") {
+        [880, 1174.7, 1568, 2093].forEach(function (f, i) { sfxTone(ctx, f, i * 0.05, 0.24, "sine", 0.12); });
+      } else if (kind === "hit") {
+        sfxNoise(ctx, 0, 0.12, 0.16, 1600);
+      } else if (kind === "bark") {
+        [0, 0.24].forEach(function (t) {
+          sfxTone(ctx, 520, t, 0.18, "sawtooth", 0.12, 190);
+        });
+      } else if (kind === "roll") {
+        sfxNoise(ctx, 0, 0.55, 0.14, 700);
+      } else if (kind === "gutter") {
+        sfxTone(ctx, 140, 0, 0.25, "sine", 0.16, 70);
+      } else if (kind === "tick") {
+        sfxTone(ctx, 880, 0, 0.05, "square", 0.045);
+      }
+    } catch (e) { /* audio failure is non-fatal */ }
+  }
+
+  // ------------------------------------------------------------------ DOM refs
+  const $ = function (id) { return document.getElementById(id); };
+  const els = {
+    brandInput: $("brandInput"), liveCount: $("liveCount"), totalCount: $("totalCount"),
+    headerClock: $("headerClock"), modeIndividual: $("modeIndividual"), modeTeam: $("modeTeam"),
+    btnRemote: $("btnRemote"), btnDemo: $("btnDemo"), btnQr: $("btnQr"), btnBoard: $("btnBoard"), btnDanmaku: $("btnDanmaku"),
+    btnClearDanmaku: $("btnClearDanmaku"), btnSound: $("btnSound"), btnStageOnly: $("btnStageOnly"),
+    btnFullscreen: $("btnFullscreen"), btnStageExit: $("btnStageExit"),
+    hostStage: $("hostStage"), danmakuLayer: $("danmakuLayer"), freeBoardLayer: $("freeBoardLayer"),
+    countdownOverlay: $("countdownOverlay"),
+    leaderboardList: $("leaderboardList"), lbMeta: $("lbMeta"), gamesGrid: $("gamesGrid"),
+    configPanel: $("configPanel"), winnerCountSeg: $("winnerCountSeg"),
+    excludeWinnersToggle: $("excludeWinnersToggle"), liveRoundControls: $("liveRoundControls"),
+    btnStart: $("btnStart"), btnDeselect: $("btnDeselect"), btnResetWinners: $("btnResetWinners"),
+    btnResetScores: $("btnResetScores"), btnResetAll: $("btnResetAll"),
+    progressMeta: $("progressMeta"), roundInfoNote: $("roundInfoNote"), sidebar: $("sidebar"),
+    miniQr: $("miniQr"), footerJoinUrl: $("footerJoinUrl"), btnCopyJoin: $("btnCopyJoin"),
+    participantChips: $("participantChips"),
+    qrModal: $("qrModal"), qrModalImg: $("qrModalImg"), qrModalTitle: $("qrModalTitle"), qrModalUrl: $("qrModalUrl"), btnQrCopy: $("btnQrCopy"),
+    remoteModal: $("remoteModal"), remoteModalImg: $("remoteModalImg"), remoteModalUrl: $("remoteModalUrl"),
+    remotePinBadge: $("remotePinBadge"), btnRemoteCopy: $("btnRemoteCopy"), btnRemoteOpen: $("btnRemoteOpen"),
+  };
+
+  // ------------------------------------------------------------------ init static UI
+  function initStatic() {
+    els.gamesGrid.innerHTML = GAMES.map(function (g) {
+      return `<button type="button" class="game-card${g.key === "decibel" || g.key === "balloon" ? " special" : ""}" data-game="${g.key}">
+        <span class="gc-ico">${g.icon}</span>
+        <span class="gc-name">${escapeHtml(g.name)}<span class="gc-tag">${escapeHtml(g.tag)}</span></span>
+      </button>`;
+    }).join("");
+    els.gamesGrid.addEventListener("click", function (ev) {
+      const btn = ev.target.closest(".game-card");
+      if (!btn) return;
+      const key = btn.dataset.game;
+      if (state && state.phase === "playing" && state.activeGame && state.activeGame !== key) {
+        if (!window.confirm("진행 중인 게임을 멈추고 다른 게임을 선택할까요?")) return;
+      }
+      rt.rpc("game:select", { game: key }).then(function (res) {
+        if (!res.ok) toast(res.message || "게임을 선택하지 못했어요.", "err");
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+
+    els.modeIndividual.addEventListener("click", function () { setMode("individual"); });
+    els.modeTeam.addEventListener("click", function () { setMode("team"); });
+
+    els.btnStart.addEventListener("click", startSelected);
+    els.btnDeselect.addEventListener("click", function () {
+      rt.rpc("game:select", { game: null }).then(function (res) {
+        if (!res.ok) toast(res.message || "해제하지 못했어요.", "err");
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnResetWinners.addEventListener("click", function () {
+      rt.rpc("game:winners:reset").then(function (res) {
+        toast(res.message || (res.ok ? "당첨자 목록을 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnResetScores.addEventListener("click", function () {
+      if (!window.confirm("모든 참가자의 점수를 0점으로 초기화할까요?")) return;
+      rt.rpc("score:reset").then(function (res) {
+        toast(res.message || (res.ok ? "점수를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnResetAll.addEventListener("click", function () {
+      if (!window.confirm("점수와 당첨자 목록을 모두 초기화할까요?")) return;
+      Promise.all([rt.rpc("score:reset"), rt.rpc("game:winners:reset")]).then(function () {
+        toast("점수와 당첨자 목록을 모두 초기화했어요.", "ok");
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+
+    els.winnerCountSeg.addEventListener("click", function (ev) {
+      const b = ev.target.closest("button[data-wc]");
+      if (!b) return;
+      rt.rpc("room:config", { winnerCount: Number(b.dataset.wc) }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.excludeWinnersToggle.addEventListener("change", function () {
+      rt.rpc("room:config", { excludeWinners: els.excludeWinnersToggle.checked }).catch(function (e) { toast(e.message, "err"); });
+    });
+
+    els.liveRoundControls.addEventListener("click", function (ev) {
+      const b = ev.target.closest("button[data-control]");
+      if (!b) return;
+      rt.rpc("game:control", { action: b.dataset.control }).then(function (res) {
+        if (!res.ok) toast(res.message || "실행하지 못했어요.", "err");
+        else toast(res.message || "완료했어요.", "ok", 1500);
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+
+    // Header actions — all display flags live on the server so /remote stays in sync.
+    els.btnQr.addEventListener("click", function () {
+      rt.rpc("stage:ui", { qrBig: !(state && state.ui && state.ui.qrBig) }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnBoard.addEventListener("click", function () {
+      rt.rpc("stage:ui", { freeBoard: !(state && state.ui && state.ui.freeBoard) }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnDanmaku.addEventListener("click", function () {
+      rt.rpc("stage:ui", { danmakuOn: !(state && state.ui && state.ui.danmakuOn) }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnClearDanmaku.addEventListener("click", function () {
+      rt.rpc("stage:ui", { clearDanmaku: true }).then(function () {
+        els.danmakuLayer.innerHTML = "";
+        toast("탄막을 지웠어요.", "ok", 1200);
+      }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnSound.addEventListener("click", function () {
+      ensureAudio();
+      rt.rpc("stage:ui", { soundOn: !(state && state.ui && state.ui.soundOn) }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnStageOnly.addEventListener("click", function () {
+      rt.rpc("stage:ui", { stageOnly: !(state && state.ui && state.ui.stageOnly) }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnStageExit.addEventListener("click", function () {
+      rt.rpc("stage:ui", { stageOnly: false }).catch(function (e) { toast(e.message, "err"); });
+    });
+    els.btnFullscreen.addEventListener("click", function () {
+      if (!document.fullscreenElement) {
+        if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function () {});
+      } else if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
+    });
+    document.addEventListener("fullscreenchange", function () {
+      els.btnFullscreen.textContent = document.fullscreenElement ? "⛶ 전체화면 종료" : "⛶ 전체화면";
+    });
+
+    els.brandInput.addEventListener("change", updateTitle);
+    els.brandInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); els.brandInput.blur(); }
+    });
+    els.brandInput.addEventListener("blur", updateTitle);
+
+    // Modals
+    document.querySelectorAll("[data-close]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const id = b.dataset.close;
+        if (id === "qrModal") closeQrModal();
+        else $(id).classList.add("hidden");
+      });
+    });
+    els.qrModal.addEventListener("click", function (ev) { if (ev.target === els.qrModal) closeQrModal(); });
+    els.remoteModal.addEventListener("click", function (ev) { if (ev.target === els.remoteModal) els.remoteModal.classList.add("hidden"); });
+    els.btnQrCopy.addEventListener("click", function () { copyWithToast(joinUrl(), "참여 주소를 복사했어요!"); });
+    els.btnCopyJoin.addEventListener("click", function () { copyWithToast(joinUrl(), "참여 주소를 복사했어요!"); });
+    els.miniQr.addEventListener("click", function () {
+      rt.rpc("stage:ui", { qrBig: true }).catch(function () {});
+    });
+    els.btnRemote.addEventListener("click", openRemoteModal);
+    els.btnRemoteCopy.addEventListener("click", function () { copyWithToast(location.origin + "/remote", "리모컨 주소를 복사했어요!"); });
+    els.btnDemo.addEventListener("click", toggleDemo);
+
+    els.footerJoinUrl.textContent = joinUrl();
+    els.qrModalUrl.textContent = joinUrl();
+    els.qrModalTitle.textContent = "MC 송명인 QR 레크리에이션";
+    els.miniQr.src = qrUrl(joinUrl());
+    els.qrModalImg.src = qrUrl(joinUrl());
+    els.remoteModalUrl.textContent = location.origin + "/remote";
+    els.remoteModalImg.src = qrUrl(location.origin + "/remote");
+    els.remotePinBadge.textContent = "기본 1234";
+    els.btnRemoteOpen.href = "/remote";
+
+    renderConfigPanel(null);
+  }
+
+  function updateTitle() {
+    const title = (els.brandInput.value || "").trim() || "MC 송명인 QR 레크리에이션";
+    if (state && title === state.title) return;
+    rt.rpc("room:title", { title: title }).then(function (res) {
+      if (!res.ok) toast(res.message || "제목을 바꾸지 못했어요.", "err");
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function setMode(mode) {
+    rt.rpc("room:mode", { mode: mode }).then(function (res) {
+      if (!res.ok) toast(res.message || "모드를 바꾸지 못했어요.", "err");
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function toggleDemo() {
+    const next = !(state && state.demoEnabled);
+    if (next && state && state.phase === "playing") {
+      if (!window.confirm("진행 중인 라운드를 멈추고 시연 참가자 6명을 입장시킬까요?")) return;
+    }
+    rt.rpc("demo:set", { enabled: next }).then(function (res) {
+      if (!res.ok) toast(res.message || "시연 모드를 바꾸지 못했어요.", "err");
+      else toast(res.message || (next ? "시연 참가자를 입장시켰어요." : "시연 참가자를 제거했어요."), "ok", 2600);
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function copyWithToast(text, okText) {
+    Q.copyText(text).then(function (ok) {
+      toast(ok ? (okText || "복사했어요!") : "복사하지 못했어요. 주소를 길게 눌러 복사해 주세요.", ok ? "ok" : "warn");
+    });
+  }
+
+  function openQrModal() {
+    els.qrModal.classList.remove("hidden");
+    const title = state ? state.title : "MC 송명인 QR 레크리에이션";
+    els.qrModalTitle.textContent = title;
+    els.qrModalUrl.textContent = joinUrl();
+    els.qrModalImg.src = qrUrl(joinUrl(), true);
+  }
+  function closeQrModal() {
+    els.qrModal.classList.add("hidden");
+    if (state && state.ui && state.ui.qrBig) rt.rpc("stage:ui", { qrBig: false }).catch(function () {});
+  }
+  function openRemoteModal() {
+    els.remoteModal.classList.remove("hidden");
+    els.remoteModalImg.src = qrUrl(location.origin + "/remote", true);
+    els.remoteModalUrl.textContent = location.origin + "/remote";
+    els.btnRemoteOpen.href = "/remote";
+  }
+
+  // ------------------------------------------------------------------ connecting
+  function connect() {
+    rt.on("host:state", handleState);
+    rt.on("connection", function (c) {
+      if (!c.connected) toast("서버와 연결이 끊어졌어요. 재연결 중…", "warn", 2500);
+    });
+    rt.on("sfx", function (m) {
+      if (!m || m.kind === "start" || m.kind === "join") return;
+      playSfx(m.kind === "correct" ? "gold" : m.kind);
+    });
+    rt.on("chat:message", addDanmaku);
+    rt.on("board:new", function (m) {
+      if (!m || !m.id) return;
+      if (!boardMessages.some(function (b) { return b.id === m.id; })) boardMessages.push(m);
+      if (boardMessages.length > 80) boardMessages = boardMessages.slice(-80);
+      if (state && state.ui && state.ui.freeBoard) renderFreeBoard();
+    });
+    rt.on("connection", function (c) {
+      if (c.connected && c.reconnected) rt.rpc("host:sync").catch(function () {});
+    });
+    rt.connect({ role: "host" }).catch(function () {
+      setTimeout(connect, 1500);
+    });
+  }
+
+  function handleState(st) {
+    if (!st || st.type !== "host:state") return;
+    state = st;
+    serverOffset = st.serverTime - Date.now();
+    prevPhase = prevPhase === null ? st.phase : prevPhase;
+
+    document.title = st.title + " · 무대 전광판";
+    if (document.activeElement !== els.brandInput) els.brandInput.value = st.title;
+    els.qrModalTitle.textContent = st.title;
+    els.liveCount.textContent = st.connectedCount;
+    els.totalCount.textContent = st.totalParticipants;
+    els.modeIndividual.classList.toggle("active", st.mode === "individual");
+    els.modeTeam.classList.toggle("active", st.mode === "team");
+    els.btnDemo.classList.toggle("on", !!st.demoEnabled);
+    els.btnDemo.textContent = st.demoEnabled ? "🤖 시연 참가자 OFF" : "🤖 시연 참가자 ON";
+    boardMessages = st.boardMessages || boardMessages;
+
+    // Phase transition: countdown -> playing triggers a START! flash.
+    if (prevPhase === "countdown" && st.phase === "playing") {
+      startFlashUntil = Date.now() + 1150;
+      lastCdNum = null;
+    }
+    if (st.phase !== "countdown") { /* keep overlay logic in ticker */ }
+    if (prevPhase !== st.phase && st.phase === "playing" && prevPhase !== "countdown") {
+      // fallback only
+    }
+
+    applyUi(st);
+    renderSidebar();
+    renderHostStage();
+    updateCountdownOverlay();
+    prevPhase = st.phase;
+    prevGame = st.activeGame;
+  }
+
+  function serverNow() { return Date.now() + serverOffset; }
+
+  // ------------------------------------------------------------------ UI flags from server
+  function applyUi(st) {
+    const ui = st.ui || {};
+    document.body.classList.toggle("stage-only", !!ui.stageOnly);
+    els.btnBoard.classList.toggle("on", !!ui.freeBoard);
+    els.btnDanmaku.classList.toggle("on", !!ui.danmakuOn);
+    els.btnDanmaku.textContent = ui.danmakuOn ? "💬 탄막 ON" : "💬 탄막 OFF";
+    els.btnSound.classList.toggle("on", !!ui.soundOn);
+    els.btnSound.textContent = ui.soundOn ? "🔊 효과음 ON" : "🔇 효과음 OFF";
+    els.btnStageOnly.classList.toggle("on", !!ui.stageOnly);
+
+    if (ui.clearDanmakuSeq !== lastClearSeq) {
+      lastClearSeq = ui.clearDanmakuSeq;
+      els.danmakuLayer.innerHTML = "";
+    }
+    if (!ui.danmakuOn) els.danmakuLayer.innerHTML = "";
+
+    if (ui.qrBig) {
+      if (els.qrModal.classList.contains("hidden")) openQrModal();
+    } else {
+      els.qrModal.classList.add("hidden");
+    }
+    if (!ui.qrBig) els.qrModal.classList.add("hidden");
+    if (ui.qrBig) els.qrModal.classList.remove("hidden");
+
+    const boardVisible = !!ui.freeBoard;
+    els.freeBoardLayer.classList.toggle("hidden", !boardVisible);
+    if (boardVisible) renderFreeBoard();
+  }
+
+  function renderFreeBoard() {
+    if (!state || !state.ui || !state.ui.freeBoard) return;
+    const msgs = (boardMessages || []).slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+    const sig = (state.ui.freeBoard ? "1" : "0") + ":" + msgs.map(function (m) { return m.id; }).join(",");
+    els.freeBoardLayer.innerHTML = `
+      <div class="free-board-head">
+        <h2>📋 자유 보드 <span class="small muted" style="font-family:var(--font);font-weight:700">관객이 직접 올린 응원 · 메시지</span></h2>
+        <button type="button" class="btn sm" id="btnCloseBoardLayer">닫기 ✕</button>
+      </div>
+      <div class="board-grid">
+        ${msgs.length ? msgs.map(function (m) {
+          return `<div class="board-card">
+            <div class="bc-head">${m.team ? `<span class="team-pill ${m.team === "B" ? "team-b" : "team-a"}">${teamName(m.team)}</span>` : ""}<span>${escapeHtml(m.name)}</span></div>
+            <div class="bc-text">${escapeHtml(m.text)}</div>
+          </div>`;
+        }).join("") : `<div class="empty-note">아직 자유 보드에 올라온 메시지가 없어요.<br>관객 화면 하단의 <b>📋 자유 보드에 올리기</b> 버튼으로 첫 메시지를 받아보세요!</div>`}
+      </div>`;
+    const close = document.getElementById("btnCloseBoardLayer");
+    if (close) close.addEventListener("click", function () { rt.rpc("stage:ui", { freeBoard: false }).catch(function () {}); });
+    lastStageBoardSig = sig;
+  }
+
+  // ------------------------------------------------------------------ countdown overlay
+  function updateCountdownOverlay() {
+    const ov = els.countdownOverlay;
+    if (!state) { ov.classList.add("hidden"); return; }
+    const now = serverNow();
+    if (state.phase === "countdown" && state.countdownEndsAt) {
+      const remMs = Math.max(0, state.countdownEndsAt - now);
+      const num = Math.max(1, Math.ceil(remMs / 1000));
+      if (num !== lastCdNum || state.activeGame !== lastCdGame) {
+        lastCdNum = num;
+        lastCdGame = state.activeGame;
+        const g = GAME_MAP[state.activeGame] || { icon: "🎮", name: "게임" };
+        ov.dataset.mode = "count";
+        ov.innerHTML = `
+          <div class="live-eyebrow">🎬 곧 게임이 시작됩니다!</div>
+          <div class="cd-number">${num}</div>
+          <div class="cd-caption">카운트다운</div>
+          <div class="cd-game">${g.icon} ${escapeHtml(g.name)}</div>`;
+        playSfx("cd" + num);
+      }
+      ov.classList.remove("hidden");
+      return;
+    }
+    if (Date.now() < startFlashUntil && state.phase === "playing") {
+      if (ov.dataset.mode !== "go") {
+        const g = GAME_MAP[state.activeGame] || { icon: "🎮", name: "게임" };
+        ov.dataset.mode = "go";
+        ov.innerHTML = `
+          <div class="cd-number go">START!</div>
+          <div class="cd-caption">시작!</div>
+          <div class="cd-game">${g.icon} ${escapeHtml(g.name)}</div>`;
+        playSfx("go");
+      }
+      ov.classList.remove("hidden");
+      return;
+    }
+    ov.classList.add("hidden");
+    ov.dataset.mode = "";
+    lastCdNum = null;
+    lastCdGame = null;
+  }
+
+  // ------------------------------------------------------------------ sidebar
+  function renderSidebar() {
+    if (!state) return;
+    renderLeaderboard();
+    renderGamesActive();
+    renderProgressControls();
+    if (lastConfigKey !== (state.activeGame || "__none__")) {
+      lastConfigKey = state.activeGame || "__none__";
+      renderConfigPanel(state.activeGame);
+    }
+    renderParticipantChips();
+    updateProgressNote();
+  }
+
+  function renderLeaderboard() {
+    const lb = state.leaderboard || { type: "individual", entries: [] };
+    if (lb.type === "team") {
+      els.lbMeta.textContent = "팀전 · 팀 점수 합산";
+      const maxScore = Math.max(1, ...lb.entries.map(function (e) { return e.score; }));
+      if (!lb.entries.length) {
+        els.leaderboardList.innerHTML = `<div class="empty-note">아직 참여자가 없어요.</div>`;
+        return;
+      }
+      els.leaderboardList.innerHTML = lb.entries.map(function (e) {
+        return `<div class="lb-team-row ${e.rank === 1 ? "top1" : ""}">
+          <span class="lb-rank" style="font-family:var(--mono);font-weight:900;color:${e.rank === 1 ? "var(--yellow)" : "var(--muted)"}">${e.rank}위</span>
+          <div style="min-width:0">
+            <div class="lb-team-name team-${e.team === "B" ? "b" : "a"}">${escapeHtml(e.name)} <span class="muted small">(${e.members}명)</span></div>
+            <div class="lb-teambar team-${e.team === "B" ? "b" : "a"}"><span style="width:${Math.round(e.score / maxScore * 100)}%"></span></div>
+          </div>
+          <span class="lb-score">${e.score}점</span>
+        </div>`;
+      }).join("");
+      return;
+    }
+    els.lbMeta.textContent = "개인전 · 상위 12명";
+    const entries = lb.entries.slice(0, 12);
+    if (!entries.length) {
+      els.leaderboardList.innerHTML = `<div class="empty-note">아직 참여자가 없어요.<br>QR을 찍고 입장하면 여기에 순위가 나타납니다!</div>`;
+      return;
+    }
+    els.leaderboardList.innerHTML = entries.map(function (e) {
+      return `<div class="lb-row ${e.rank <= 3 ? "top" + e.rank : ""}">
+        <span class="lb-rank">${e.rank}</span>
+        <span class="lb-name">
+          <span class="${e.connected ? "lb-online" : "lb-offline"}"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(e.name)}</span>
+          ${e.demo ? `<span class="demo-tag">봇</span>` : ""}
+          ${state.mode === "team" ? `<span class="team-pill ${e.team === "B" ? "team-b" : "team-a"}">${teamName(e.team)}</span>` : ""}
+        </span>
+        <span class="lb-score">${e.score}점</span>
+      </div>`;
+    }).join("");
+  }
+
+  function renderGamesActive() {
+    els.gamesGrid.querySelectorAll(".game-card").forEach(function (b) {
+      const active = state.activeGame === b.dataset.game;
+      b.classList.toggle("active", active);
+      b.classList.toggle("playing", active && (state.phase === "playing" || state.phase === "countdown"));
+    });
+  }
+
+  function renderProgressControls() {
+    const cfg = state.config || { winnerCount: 1, excludeWinners: false };
+    els.winnerCountSeg.querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("active", Number(b.dataset.wc) === cfg.winnerCount);
+    });
+    els.excludeWinnersToggle.checked = !!cfg.excludeWinners;
+    const phase = state.phase;
+    const phaseLabel = { idle: "대기 중", countdown: "카운트다운", playing: "진행 중", ended: "종료" }[phase] || "대기 중";
+    els.progressMeta.textContent = phaseLabel;
+
+    const noGame = !state.activeGame;
+    els.btnStart.disabled = noGame || phase === "countdown";
+    let startText = "🏁 시작 / 출발!";
+    if (noGame) startText = "🎮 게임을 먼저 선택하세요";
+    else if (phase === "countdown") startText = "⏳ 카운트다운 중…";
+    else if (phase === "playing") startText = "🔄 처음부터 다시 시작";
+    else if (phase === "ended") startText = "🔄 한 판 더 시작!";
+    els.btnStart.textContent = startText;
+
+    // Dynamic round controls (stop / reveal)
+    let ctrlHtml = "";
+    if (state.activeGame && phase === "countdown") {
+      ctrlHtml = `<button type="button" class="btn red" data-control="finish">⏹ 시작 취소</button>`;
+    } else if (state.activeGame && phase === "playing") {
+      const labels = {
+        ox: "⭕❌ 정답 공개", chosung: "🔤 정답 공개", reaction: "⏱️ 결과 공개",
+        lucky: "🎲 바로 결과 공개", race: "🏁 바로 종료", balloon: "🎈 지금 종료",
+        dog: "🐶 지금 종료", kart: "🏎️ 지금 종료", snowball: "❄️ 결과 확정",
+        bowling: "🎳 결과 확정", decibel: "📢 지금 종료", stroop: "🎨 결과 확정", clicker: "⚡ 지금 종료",
+      };
+      ctrlHtml = `<button type="button" class="btn yellow" data-control="finish">${labels[state.activeGame] || "⏹ 지금 종료"}</button>`;
+    }
+    if (ctrlHtml !== lastRoundControlsHtml) {
+      lastRoundControlsHtml = ctrlHtml;
+      els.liveRoundControls.innerHTML = ctrlHtml;
+    }
+  }
+
+  function updateProgressNote() {
+    let html = "게임을 선택하면 진행 방법과 설정이 여기에 표시됩니다.";
+    if (state.activeGame) {
+      const g = GAME_MAP[state.activeGame];
+      const parts = [];
+      if (state.phase === "countdown") parts.push("⏳ <b>3초 카운트다운</b> 후 자동 시작됩니다.");
+      else if (state.phase === "playing") parts.push("🟢 진행 중 — 결과 공개/종료 버튼으로 바로 마무리할 수 있어요.");
+      else if (state.phase === "ended") parts.push("🏁 라운드 종료 — 점수가 자동 반영됐어요.");
+      else parts.push("🎬 무대에 미리보기가 표시되고 있어요. 아래 <b>시작</b>을 누르면 3초 카운트다운 후 시작!");
+      if (state.activeGame === "balloon") {
+        const dur = (state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.balloon.duration;
+        parts.push(`현재 설정: <b>${dur}초</b> · 100% 팡! 또는 시간 종료 시 우승자 결정.`);
+      }
+      if (state.activeGame === "decibel") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.decibel.duration}초</b> · Top 5 시상 150 / 120 / 100 / 80 / 60점 · 마이크 또는 버튼 폴백.`);
+      if (state.activeGame === "ox") parts.push("정답자 +30 · 빠른 정답 보너스 1등 +70 / 2등 +50 / 3등 +30.");
+      if (state.activeGame === "clicker") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.clicker.duration}초</b>.`);
+      if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출 · 각 +200점.`);
+      if (state.activeGame === "lucky") parts.push("당첨 인원만큼 +200점 · 룰렛이 멈춘 자리가 첫 번째 당첨!");
+      html = `<b>${g ? g.icon + " " + escapeHtml(g.name) : ""}</b> — ${parts.join(" ")}`;
+    }
+    if (els.roundInfoNote.dataset.html !== html) {
+      els.roundInfoNote.dataset.html = html;
+      els.roundInfoNote.innerHTML = html;
+    }
+  }
+
+  function renderParticipantChips() {
+    const players = state.players || [];
+    els.participantChips.innerHTML = players.length
+      ? players.map(function (p) {
+          const initial = (p.name || "?").slice(0, 1);
+          return `<span class="p-chip ${p.connected ? "" : "offline"} ${p.demo ? "demo" : ""}" title="${escapeHtml(p.name)} · ${p.score}점${p.demo ? " · 시연 참가자" : ""}">
+            <span class="pc-dot ${p.demo ? "demo" : (p.team === "B" ? "team-b" : "team-a")}">${p.demo ? "🤖" : escapeHtml(initial)}</span>${escapeHtml(p.name)}
+          </span>`;
+        }).join("")
+      : `<span class="muted small">아직 입장한 관객이 없어요. QR을 찍어 주세요!</span>`;
+  }
+
+  // ------------------------------------------------------------------ config panel
+  function durationControlHtml(prefix, presets, current, min, max, label) {
+    return `
+      <label class="field-label">${label || "제한 시간"} <span class="muted" style="font-weight:600">(초)</span></label>
+      <div class="preset-row" id="${prefix}Presets">
+        ${presets.map(function (v) {
+          return `<button type="button" class="preset-chip ${Number(current) === v ? "active" : ""}" data-sec="${v}">${v}초</button>`;
+        }).join("")}
+        <span class="custom-sec-wrap">
+          <input type="number" id="${prefix}Custom" min="${min}" max="${max}" step="1" value="${Number(current)}" inputmode="numeric" aria-label="직접 초 입력">
+          <span class="small muted">초</span>
+        </span>
+      </div>
+      <div class="small muted">프리셋을 누르거나 직접 입력하세요. (${min}~${max}초)</div>`;
+  }
+
+  function bindDurationControl(prefix, targetObj, min, max) {
+    const root = document.getElementById(prefix + "Presets");
+    const custom = document.getElementById(prefix + "Custom");
+    if (!root || !custom) return;
+    function updateActive() {
+      root.querySelectorAll(".preset-chip").forEach(function (b) {
+        b.classList.toggle("active", Number(b.dataset.sec) === Number(targetObj.duration));
+      });
+    }
+    root.querySelectorAll(".preset-chip").forEach(function (b) {
+      b.addEventListener("click", function () {
+        targetObj.duration = Number(b.dataset.sec);
+        custom.value = targetObj.duration;
+        updateActive();
+        saveDraft();
+        updateProgressNote();
+      });
+    });
+    custom.addEventListener("input", function () {
+      const v = parseInt(custom.value, 10);
+      if (!isNaN(v) && v >= min && v <= max) {
+        targetObj.duration = v;
+        updateActive();
+        saveDraft();
+        updateProgressNote();
+      }
+    });
+    custom.addEventListener("blur", function () {
+      let v = parseInt(custom.value, 10);
+      if (isNaN(v)) v = targetObj.duration;
+      v = Math.max(min, Math.min(max, v));
+      targetObj.duration = v;
+      custom.value = v;
+      updateActive();
+      saveDraft();
+      updateProgressNote();
+    });
+  }
+
+  function renderConfigPanel(key) {
+    const el = els.configPanel;
+    if (!key) {
+      el.innerHTML = `<div class="config-title">🎮 게임을 선택하세요</div>
+        <div class="config-desc">13개 게임 중 하나를 누르면 무대에 미리보기가 뜨고, 아래 <b>🏁 시작 / 출발!</b>로 3초 카운트다운 후 시작합니다. 리모컨 <b>/remote</b>에서도 똑같이 조작할 수 있어요.</div>
+        <div class="config-note">모든 게임은 시작 시 <b>3 → 2 → 1 → START!</b> 동기화 카운트다운이 표시되며, 그동안 참가자 입력은 잠깁니다.</div>`;
+      return;
+    }
+    const g = GAME_MAP[key];
+    if (!g) return;
+    let html = `<div class="config-title"><span>${g.icon}</span><span>${escapeHtml(g.name)}</span><span class="team-pill team-a" style="background:rgba(255,255,255,.08);color:var(--muted);border-color:var(--line)">${escapeHtml(g.tag)}</span></div>
+      <div class="config-desc">${escapeHtml(g.desc)}</div>`;
+
+    if (key === "clicker") {
+      html += durationControlHtml("clickerDur", [10, 12, 15], draft.clicker.duration, 10, 15, "배틀 시간");
+      html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>에게 100/60/40점.</div>`;
+    } else if (key === "ox") {
+      html += `<label class="field-label" for="oxQuestion">문제</label>
+        <textarea id="oxQuestion" maxlength="200" placeholder="예: 대한민국의 수도는 서울이다.">${escapeHtml(draft.ox.question)}</textarea>
+        <label class="field-label">정답</label>
+        <div class="seg" id="oxAnswerSeg" style="width:100%">
+          <button type="button" data-ans="O" class="${draft.ox.answer === "O" ? "active" : ""}" style="flex:1">⭕ O</button>
+          <button type="button" data-ans="X" class="${draft.ox.answer === "X" ? "active" : ""}" style="flex:1">❌ X</button>
+        </div>
+        <div class="config-note">정답자 전원 <b>+30점</b> · 빠른 정답 보너스 <b>1등 +70 / 2등 +50 / 3등 +30</b> (최대 총 100/80/60점).</div>`;
+    } else if (key === "chosung") {
+      html += `<label class="field-label" for="chosungChars">초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
+        <input type="text" id="chosungChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
+        <label class="field-label" for="chosungHint">힌트</label>
+        <input type="text" id="chosungHint" maxlength="90" placeholder="예: 대한민국의 수도" value="${escapeHtml(draft.chosung.hint)}">
+        <label class="field-label" for="chosungAnswer">정답</label>
+        <input type="text" id="chosungAnswer" maxlength="40" placeholder="예: 서울" value="${escapeHtml(draft.chosung.answer)}">
+        <div class="config-note">가장 먼저 정답을 제출한 <b>1~3명</b>에게 100/60/40점. 오타/띄어쓰기는 일부 허용(띄어쓰기 무시).</div>`;
+    } else if (key === "balloon") {
+      html += durationControlHtml("balloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180, "풍선 제한 시간");
+      html += `<div class="config-note">⏱ <b>${draft.balloon.duration}초</b> 카운트다운! 압력이 <b>100%</b>에 도달하면 즉시 💥팡!, 시간이 먼저 끝나면 그 시점의 <b>최종 압력/순위</b>로 우승자를 정합니다. 팀전에서는 두 팀 풍선이 경쟁해요.</div>`;
+    } else if (key === "decibel") {
+      html += durationControlHtml("decibelDur", [10, 15, 20], draft.decibel.duration, 5, 60, "데시벨 배틀 시간");
+      html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! <b>1등 +150 · 2등 +120 · 3등 +100 · 4등 +80 · 5등 +60점</b>. 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
+    } else {
+      const notes = {
+        lucky: "<b>룰렛이 멈춘 자리</b>의 참가자가 첫 번째 당첨! 당첨 인원만큼 각 <b>+200점</b>. '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 룰렛에서 빠집니다.",
+        reaction: "시작 후 <b>3초 동안 타이머 표시</b> → 사라짐 → 참가자들이 10.00초에 가장 가깝게 STOP! 1~3등에게 100/60/40점.",
+        stroop: "총 <b>8문제</b>. 글자의 뜻이 아니라 <b>글자 색</b>과 같은 색 버튼을 누르세요. 완주 시간 + 오답당 1초 페널티로 순위 결정!",
+        race: "참가자 전원이 트랙을 달리고, 먼저 결승선을 통과한 <b>당첨 인원</b>이 당첨! 100/60/40점.",
+        dog: "<b>15초</b> 동안 마이크로 가장 크게 강아지를 부르거나, 조용한 환경에서는 🐶 버튼 연타로 도전! 상위 1~3명에게 100/60/40점.",
+        kart: "<b>3레인</b> 카트 레이스. 좌/우로 레인을 바꿔 💨부스터를 먹고 🪨장애물을 피하세요. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정(+100점).",
+        snowball: "<b>20초 · 5번 던지기</b>. 꾹 눌러 충전 후 손을 떼어 발사! 움직이는 골든존(±4)에 맞히면 <b>+40점</b>, 일반 존(±12)은 +20점.",
+        bowling: "<b>3프레임</b> 스와이프/터치 볼링. 각 프레임 최대 2번 굴려 총 핀 수로 순위 결정! 상위 1~3명에게 100/60/40점.",
+      };
+      html += `<div class="config-note">${notes[key] || escapeHtml(g.help)}</div>`;
+    }
+    el.innerHTML = html;
+
+    if (key === "clicker") bindDurationControl("clickerDur", draft.clicker, 10, 15);
+    if (key === "balloon") bindDurationControl("balloonDur", draft.balloon, 5, 180);
+    if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
+    if (key === "ox") {
+      const q = document.getElementById("oxQuestion");
+      q.addEventListener("input", function () { draft.ox.question = q.value.slice(0, 200); saveDraft(); });
+      const seg = document.getElementById("oxAnswerSeg");
+      seg.querySelectorAll("button").forEach(function (b) {
+        b.addEventListener("click", function () {
+          draft.ox.answer = b.dataset.ans;
+          seg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("active", x === b); });
+          saveDraft();
+        });
+      });
+    }
+    if (key === "chosung") {
+      const c = document.getElementById("chosungChars"), h = document.getElementById("chosungHint"), a = document.getElementById("chosungAnswer");
+      c.addEventListener("input", function () { draft.chosung.chosung = c.value.slice(0, 30); saveDraft(); });
+      h.addEventListener("input", function () { draft.chosung.hint = h.value.slice(0, 90); saveDraft(); });
+      a.addEventListener("input", function () { draft.chosung.answer = a.value.slice(0, 40); saveDraft(); });
+    }
+  }
+
+  function startSelected() {
+    if (!state || !state.activeGame) {
+      toast("먼저 게임을 선택해 주세요.", "warn");
+      return;
+    }
+    if (state.phase === "playing" && state.activeGame) {
+      const ok = window.confirm("진행 중인 라운드를 멈추고 처음부터 다시 시작할까요?");
+      if (!ok) return;
+    }
+    const key = state.activeGame;
+    let cfg = {};
+    if (key === "clicker") cfg = { duration: draft.clicker.duration };
+    else if (key === "balloon") cfg = { duration: draft.balloon.duration };
+    else if (key === "decibel") cfg = { duration: draft.decibel.duration };
+    else if (key === "ox") cfg = { question: draft.ox.question, answer: draft.ox.answer };
+    else if (key === "chosung") cfg = { chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer };
+    rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
+      if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");
+      else ensureAudio();
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  // ------------------------------------------------------------------ danmaku
+  function addDanmaku(msg) {
+    if (!state || !state.ui || !state.ui.danmakuOn) return;
+    if (!msg || !msg.text) return;
+    const layer = els.danmakuLayer;
+    const el = document.createElement("div");
+    el.className = "danmaku-item" + (msg.emoji ? " emoji" : "");
+    const color = msg.team === "B" ? "#b9ddff" : msg.team === "A" ? "#ffc2cd" : "#fff";
+    if (msg.emoji) {
+      el.innerHTML = `<span>${escapeHtml(msg.text)}</span>`;
+    } else {
+      el.innerHTML = `<span class="dn-name">${escapeHtml(msg.name)}</span><span style="color:${color}">${escapeHtml(msg.text)}</span>`;
+    }
+    danmakuCount += 1;
+    const topPct = 7 + ((danmakuCount * 13 + Math.floor(Math.random() * 4)) % 74);
+    el.style.top = topPct + "%";
+    const dur = Math.max(6.4, Math.min(13, 6.5 + String(msg.text).length * 0.16));
+    el.style.animationDuration = dur + "s";
+    const dist = Math.max(600, layer.clientWidth + 480);
+    el.style.setProperty("--dist", "-" + dist + "px");
+    layer.appendChild(el);
+    el.addEventListener("animationend", function () { el.remove(); });
+    while (layer.children.length > 26) layer.firstChild.remove();
+  }
+
+  // ------------------------------------------------------------------ stage render
+  function computeSnowTarget(round, t) {
+    const period = round.targetPeriod || 4000;
+    const phase = ((t - round.startedAt) / period) * 2 * Math.PI - Math.PI / 2;
+    return 50 + 35 * Math.sin(phase);
+  }
+
+  function timerSpan(round, text) {
+    return `<span class="gs-timer" id="gsTimer" data-ends-at="${round.endsAt || 0}" data-mode="countdown">${text || ""}</span>`;
+  }
+
+  function winnerExtra(w, key) {
+    if (key === "clicker" && w.count != null) return w.count + "회";
+    if (key === "balloon" && w.pumps != null) return w.pumps + "펌프";
+    if (key === "reaction" && w.elapsed != null) return `${Number(w.elapsed).toFixed(2)}초 · 오차 ${Number(w.diff).toFixed(3)}초`;
+    if (key === "dog" && w.level != null) return w.level + "/100";
+    if (key === "kart" && w.progress != null) return w.progress + "%";
+    if (key === "snowball" && w.score != null) return w.score + "점";
+    if (key === "bowling" && w.total != null) return w.total + "핀";
+    if (key === "decibel" && w.peakDb != null) return Number(w.peakDb).toFixed(1) + " dB";
+    if (key === "stroop" && w.progress != null) return w.progress + "/8문제";
+    if (key === "ox" && w.choice) return "정답 " + w.choice;
+    return "";
+  }
+
+  function winnerStripHtml(round, st) {
+    if (!round || !round.winners || !round.winners.length) return "";
+    if (round.key === "decibel" || round.key === "lucky") return ""; // rendered inside the main stage body
+    if ((round.key === "kart" || round.key === "balloon") && round.winningTeam && round.winners.length > 3) {
+      const names = round.winners.map(function (w) { return w.name; });
+      return `<div class="winners-strip">
+        <span class="winner-pill rank-1"><span class="rank">1</span>🏆 ${teamName(round.winningTeam)} 우승! <span class="wr-pts">+100점</span></span>
+        <span class="feed-chip">${escapeHtml(names.slice(0, 10).join(", "))}${names.length > 10 ? " 외 " + (names.length - 10) + "명" : ""}</span>
+      </div>`;
+    }
+    return `<div class="winners-strip">` + round.winners.slice(0, 8).map(function (w, i) {
+      const extra = winnerExtra(w, round.key);
+      return `<span class="winner-pill rank-${i + 1}">
+        <span class="rank">${i + 1}</span>
+        <span>${escapeHtml(w.name)}</span>
+        ${st.mode === "team" ? `<span class="team-pill ${w.team === "B" ? "team-b" : "team-a"}">${teamName(w.team)}</span>` : ""}
+        ${extra ? `<span class="wr-extra">${escapeHtml(extra)}</span>` : ""}
+        <span class="wr-pts">+${w.points}점</span>
+      </span>`;
+    }).join("") + `</div>`;
+  }
+
+  function stageShell(st, round, timerHtml, bodyHtml) {
+    const g = GAME_MAP[round.key] || { icon: "🎮", name: "게임", tag: "" };
+    const ended = st.phase === "ended";
+    const footer = `<div class="gs-foot">${ended ? winnerStripHtml(round, st) : ""}${round.summary ? `<div class="gs-summary">${escapeHtml(round.summary)}</div>` : ""}</div>`;
+    return `<div class="game-stage ${ended ? "gs-ended" : ""}" data-game="${round.key}">
+      <div class="gs-top">
+        <div class="gs-title"><span class="gs-ico">${g.icon}</span>${escapeHtml(g.name)}<span class="gs-chip">${escapeHtml(g.tag || "")}</span></div>
+        ${timerHtml || ""}
+      </div>
+      <div class="gs-body">${bodyHtml}</div>
+      ${footer}
+    </div>`;
+  }
+
+  function renderWaiting(st) {
+    const join = joinUrl();
+    const titleHtml = escapeHtml(st.title).replace(/QR/g, "<em>QR</em>");
+    return `<div class="stage-waiting">
+      <div class="wait-live-badge">🟢 LIVE · <b>${st.connectedCount}</b>명 접속 중</div>
+      <div class="wait-copy">
+        <div class="live-eyebrow"><span class="live-dot"></span> 스마트폰으로 지금 참여하세요!</div>
+        <h1 class="wait-title">${titleHtml}</h1>
+        <p class="wait-sub">QR을 찍고 입장하면<br>무대 위에서 바로 게임이 시작됩니다!</p>
+        <div class="wait-steps">
+          <span class="wait-step"><b>1</b> 📷 QR 스캔</span>
+          <span class="wait-step"><b>2</b> ✍️ 닉네임 입장</span>
+          <span class="wait-step"><b>3</b> 🎮 게임 참여</span>
+        </div>
+      </div>
+      <div class="wait-qr-card">
+        <img src="${qrUrl(join)}" alt="참가 QR 코드">
+        <div class="wait-qr-url">${escapeHtml(join)}</div>
+        <div class="wait-qr-hint">📱 카메라로 QR을 비춰 주세요!</div>
+      </div>
+    </div>`;
+  }
+
+  function renderPreview(st) {
+    const g = GAME_MAP[st.activeGame] || { icon: "🎮", name: "게임", desc: "", help: "", tag: "" };
+    return `<div class="stage-preview">
+      <div class="pv-hint">🎬 다음 게임 · 잠시만 기다려 주세요!</div>
+      <div class="pv-icon">${g.icon}</div>
+      <h1 class="pv-name">${escapeHtml(g.name)}</h1>
+      <p class="pv-desc">${escapeHtml(g.desc)}</p>
+      <p class="pv-desc" style="font-size:clamp(14px,1.35vw,20px);color:var(--muted)">${escapeHtml(g.help)}</p>
+      <div class="pv-hint" style="background:rgba(255,216,77,.1);border-color:rgba(255,216,77,.35);color:#ffe99d">📱 관객은 QR로 입장 · <b>${st.connectedCount}</b>명 대기 중</div>
+      <img class="pv-qr-mini" src="${qrUrl(joinUrl())}" alt="참가 QR">
+    </div>`;
+  }
+
+  function renderHostStage() {
+    if (!state) return;
+    if (lottoRaf) { cancelAnimationFrame(lottoRaf); lottoRaf = 0; lottoCanvasState = null; }
+
+    if (!state.activeGame) {
+      setStageHtml(renderWaiting(state));
+      return;
+    }
+    if (state.phase === "idle" || !state.round || state.round.preview) {
+      setStageHtml(renderPreview(state));
+      return;
+    }
+    const st = state;
+    const r = state.round;
+    const now = serverNow();
+    const key = r.key;
+    let timerHtml = "";
+    let bodyHtml = "";
+
+    // Default timer (host ticker updates the text between broadcasts)
+    function defaultTimer() {
+      if (st.phase === "ended") return `<span class="gs-timer" style="color:var(--muted)">종료</span>`;
+      if (st.phase === "countdown") return `<span class="gs-timer" style="color:var(--cyan)">3초 후 시작</span>`;
+      return timerSpan(r, formatSec(Math.max(0, (r.endsAt - now) / 1000)));
+    }
+
+    if (key === "clicker") {
+      timerHtml = defaultTimer();
+      const rows = (r.rows || []).slice(0, 9);
+      const max = Math.max(1, ...rows.map(function (x) { return x.count; }));
+      bodyHtml = `<div class="gs-center"><div class="clicker-hero">${max}<small>최고 클릭 수</small></div></div>
+        <div class="bar-board">${rows.length ? rows.map(function (x) {
+          return `<div class="bar-row">
+            <div class="br-name">${escapeHtml(x.name)} <span class="team-pill ${x.team === "B" ? "team-b" : "team-a"}">${teamName(x.team)}</span></div>
+            <div class="br-track"><div class="br-fill" style="width:${Math.max(3, Math.round(x.count / max * 100))}%"></div></div>
+            <div class="br-val">${x.count}회</div>
+          </div>`;
+        }).join("") : `<div class="empty-note">아직 클릭 기록이 없어요!</div>`}</div>`;
+    }
+
+    else if (key === "ox") {
+      timerHtml = defaultTimer();
+      const revealed = r.revealed;
+      const correct = r.answer;
+      bodyHtml = `<div class="gs-center">
+          <p class="ox-question">${escapeHtml(r.question)}</p>
+          <div class="ox-grid">
+            ${["O", "X"].map(function (ch) {
+              const isCorrect = revealed && correct === ch;
+              const isWrong = revealed && correct !== ch;
+              const cnt = (r.counts && r.counts[ch]) || 0;
+              return `<div class="ox-side ${ch === "O" ? "o" : "x"} ${isCorrect ? "correct" : ""} ${isWrong ? "wrong" : ""}">
+                <div class="mark">${ch === "O" ? "⭕" : "❌"}</div>
+                <div class="cnt">${cnt}명</div>
+              </div>`;
+            }).join("")}
+          </div>
+          <div class="reaction-sub">${revealed ? `정답은 ${correct}! 정답자 ${r.correctCount != null ? r.correctCount : Object.values(r.answers || {}).filter(function (a) { return a.correct; }).length}명` : `제출 ${r.answeredCount}명 · 정답을 기다리는 중…`}</div>
+        </div>`;
+    }
+
+    else if (key === "chosung") {
+      timerHtml = defaultTimer();
+      const subs = Object.entries(r.submissions || {}).sort(function (a, b) { return b[1].at - a[1].at; }).slice(0, 8);
+      bodyHtml = `<div class="gs-center">
+          <div class="chosung-chars">${escapeHtml(r.chosung)}</div>
+          ${r.hint ? `<div class="chosung-hint">💡 ${escapeHtml(r.hint)}</div>` : ""}
+          ${r.revealed ? `<div class="chosung-answer-box">정답: ${escapeHtml(r.answer || "")}</div>` : `<div class="reaction-count">제출 <b>${r.submittedCount}</b>명 · 정답 <b>${r.correctCount}</b>명</div>`}
+          <div class="feed-row">${subs.map(function (it) {
+            const cid = it[0], sub = it[1];
+            const p = (st.players || []).find(function (x) { return x.id === cid; });
+            return `<span class="feed-chip ${sub.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(sub.text)} ${sub.correct ? "✓" : "…"}</span>`;
+          }).join("")}</div>
+        </div>`;
+    }
+
+    else if (key === "lucky") {
+      const cands = r.candidates || [];
+      const totalW = r.totalWinners || 1;
+      const revealed = r.winners || [];
+      const ended = st.phase === "ended";
+      timerHtml = ended
+        ? `<span class="gs-timer" style="color:var(--muted)">완료</span>`
+        : `<span class="gs-timer" style="color:var(--pink-2)">🎱 ${revealed.length}/${totalW} 추첨</span>`;
+      bodyHtml = `<div class="lotto-stage">
+          <div class="lotto-machine">
+            <div class="lotto-drum-frame"><canvas id="lottoDrumCanvas" width="720" height="660"></canvas></div>
+            <div class="lotto-title-chip">🎱 로또 추첨기 가동 중! <b>${cands.length}명</b> 참가</div>
+            <div class="lotto-drum-caption">${ended ? "추첨 완료! 당첨 공을 확인하세요 🎉" : (revealed.length < totalW ? "공이 섞이는 중… 두구두구! <b>다음 당첨 공</b>을 기다려 주세요" : "당첨 공이 모두 나왔어요! 🎉")}</div>
+          </div>
+          <div class="lotto-tray-wrap">
+            <div class="small muted" style="font-weight:800">🏆 당첨 공 트레이</div>
+            <div class="lotto-tray">
+              ${Array.from({ length: totalW }, function (_, i) {
+                const w = revealed[i];
+                if (w) {
+                  const num = w.drawNumber != null ? w.drawNumber : "?";
+                  return `<div class="lotto-slot revealed">
+                    <span class="ls-place">${i + 1}</span>
+                    ${Q.lottoBallHtml(num, "", "#" + num)}
+                    <div class="ls-info">
+                      <div class="ls-name">${escapeHtml(w.name)}</div>
+                      <div class="ls-sub">${st.mode === "team" ? teamName(w.team) + " · " : ""}로또 당첨 번호 #${num}${ended ? " · 추첨 완료" : " · 방금 배출!"}</div>
+                    </div>
+                    <span class="ls-pts">+200점</span>
+                  </div>`;
+                }
+                return `<div class="lotto-slot">
+                  <span class="ls-place">${i + 1}</span>
+                  <span class="ls-ball-empty">?</span>
+                  <div class="ls-info">
+                    <div class="ls-name">두구두구…</div>
+                    <div class="ls-sub">다음 당첨 공을 뽑는 중!</div>
+                  </div>
+                </div>`;
+              }).join("")}
+            </div>
+            <div class="small muted" style="text-align:center">참가자마다 입장 순서대로 <b>#1, #2, #3…</b> 로또 번호가 자동 배정됩니다.</div>
+          </div>
+        </div>`;
+      setTimeout(function () { if (state && state.activeGame === "lucky") mountLottoDrum(state, r); }, 0);
+    }
+
+    else if (key === "balloon") {
+      timerHtml = defaultTimer();
+      const team = r.teamMode;
+      const pumps = r.pumps || {};
+      const pumpers = Object.entries(pumps).filter(function (it) { return it[1] > 0; })
+        .sort(function (a, b) { return b[1] - a[1]; }).slice(0, 8);
+      const pumpChips = `<div class="balloon-top-pumpers">${pumpers.map(function (it) {
+        const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+        return `<span class="feed-chip">${p ? escapeHtml(p.name) : "참가자"} · ${it[1]}펌프</span>`;
+      }).join("")}</div>`;
+      if (team) {
+        const pa = Math.round(r.pressure.A || 0), pb = Math.round(r.pressure.B || 0);
+        const isEnded = st.phase === "ended";
+        function col(t, val) {
+          const cls = t === "A" ? "team-a" : "team-b";
+          const scale = 0.82 + (val / 100) * 0.32;
+          const popped = r.popped && r.poppedTeam === t;
+          return `<div class="balloon-col ${cls}">
+            <div class="balloon-name ${cls}">${teamName(t)} ${isEnded && r.winningTeam === t ? "🏆" : ""}</div>
+            <div class="balloon-visual" style="transform:scale(${isEnded && !popped && val > 0 ? scale : 1})">
+              <div class="balloon-body"></div><div class="balloon-string"></div>
+              ${popped ? `<div class="balloon-pop-flash">💥 팡!</div>` : ""}
+            </div>
+            <div class="balloon-pressure-big">${val}%</div>
+            <div class="balloon-gauge"><div class="bg-fill" style="width:${val}%"></div><div class="bg-num">${val}%</div></div>
+          </div>`;
+        }
+        bodyHtml = `<div class="balloon-arena">${col("A", pa)}<div style="font-family:var(--display);font-size:clamp(24px,3vw,52px);color:var(--muted)">VS</div>${col("B", pb)}</div>
+          <div class="small muted" style="text-align:center">💡 펌프질로 상대 팀보다 먼저 100%를 채우세요! <b style="color:var(--yellow)">${r.duration}초</b> 제한시간</div>
+          ${pumpChips}`;
+      } else {
+        const val = Math.round(r.pressure.ALL || 0);
+        const scale = 0.84 + (val / 100) * 0.34;
+        const popped = r.popped;
+        bodyHtml = `<div class="balloon-arena" style="flex-direction:column">
+            <div class="balloon-col">
+              <div class="balloon-name">🎈 함께 터뜨려요!</div>
+              <div class="balloon-visual" style="transform:scale(${popped ? 0.8 : scale})">
+                <div class="balloon-body"></div><div class="balloon-string"></div>
+                ${popped ? `<div class="balloon-pop-flash">💥 팡!</div>` : ""}
+              </div>
+              <div class="balloon-pressure-big">${val}%</div>
+              <div class="balloon-gauge"><div class="bg-fill" style="width:${val}%"></div><div class="bg-num">${val}%</div></div>
+            </div>
+            ${pumpChips}
+          </div>`;
+      }
+    }
+
+    else if (key === "reaction") {
+      const ended = st.phase === "ended";
+      if (st.phase === "playing" && now < r.hideAt) {
+        timerHtml = `<span class="gs-timer" id="gsReactionTimer">${((now - r.startedAt) / 1000).toFixed(2)}초</span>`;
+        bodyHtml = `<div class="reaction-visual">
+            <div class="reaction-emoji">👀</div>
+            <div class="reaction-big" id="gsReactionBig">${((now - r.startedAt) / 1000).toFixed(2)}</div>
+            <div class="reaction-sub">잘 보고 계세요! <b>잠시 후 타이머가 사라집니다</b></div>
+          </div>`;
+      } else if (st.phase === "playing") {
+        timerHtml = `<span class="gs-timer" style="color:var(--muted);font-size:clamp(20px,2.4vw,38px)">🙈 숨김</span>`;
+        bodyHtml = `<div class="reaction-visual">
+            <div class="reaction-emoji">🙈</div>
+            <div class="reaction-big">타이머 숨김!</div>
+            <div class="reaction-sub">지금부터 <b>10.00초</b>라고 생각될 때 STOP을 누르세요!</div>
+            <div class="reaction-count">STOP 제출 <b>${r.stoppedCount || 0}</b>명</div>
+          </div>`;
+      } else {
+        timerHtml = `<span class="gs-timer" style="color:var(--muted)">종료</span>`;
+        const stops = Object.entries(r.stops || {}).map(function (it) {
+          const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+          return { name: p ? p.name : "참가자", team: p ? p.team : "A", elapsed: it[1].elapsed, diff: it[1].diff };
+        }).sort(function (a, b) { return a.diff - b.diff; }).slice(0, 8);
+        bodyHtml = `<div class="reaction-visual">
+            <div class="reaction-emoji">⏱️</div>
+            <div class="reaction-result-grid">${stops.map(function (s, i) {
+              return `<span class="winner-pill rank-${i + 1}"><span class="rank">${i + 1}</span>${escapeHtml(s.name)} <span class="wr-extra">${(s.elapsed / 1000).toFixed(2)}초 · 오차 ${(s.diff / 1000).toFixed(3)}초</span></span>`;
+            }).join("") || `<div class="empty-note">STOP 기록이 없어요.</div>`}</div>
+          </div>`;
+      }
+      reactionRenderedFor = st.phase === "playing" ? String(r.startedAt) + (now >= r.hideAt ? "-hidden" : "-shown") : null;
+    }
+
+    else if (key === "stroop") {
+      timerHtml = defaultTimer();
+      const rows = (r.rows || []).slice(0, 10);
+      bodyHtml = `<div class="stroop-grid">
+        ${rows.length ? rows.map(function (x) {
+          return `<div class="stroop-row">
+            <div class="sr-name">${escapeHtml(x.name)}</div>
+            <div class="stroop-dots">${Array.from({ length: r.total }, function (_, i) { return `<span class="${i < x.progress ? "done" : ""}"></span>`; }).join("")}</div>
+            <div class="sr-time">${x.finished ? (x.finishMs / 1000).toFixed(2) + "초" : x.progress + "/" + r.total}</div>
+            <div class="sr-wrong">${x.wrong ? "✗" + x.wrong : ""}</div>
+          </div>`;
+        }).join("") : `<div class="empty-note">참가자가 없어요.</div>`}
+        <div class="small muted" style="text-align:center;margin-top:4px">글자의 <b>뜻</b>이 아니라 <b>글자 색</b>과 같은 버튼을 누르세요! · 8문제 완주 + 오답 1개당 1초</div>
+      </div>`;
+    }
+
+    else if (key === "race") {
+      timerHtml = defaultTimer();
+      const lanes = [0, 1, 2, 3, 4, 5];
+      const winnerIds = new Set((r.winners || []).map(function (w) { return w.clientId; }));
+      bodyHtml = `<div class="race-track-wrap">
+        ${lanes.map(function (ln) {
+          const racers = (r.racers || []).filter(function (x) { return x.lane === ln; });
+          return `<div class="race-lane">
+            <span class="race-lane-label">${ln + 1}</span>
+            <span class="race-finish"></span>
+            ${racers.map(function (x) {
+              const left = Math.max(4, Math.min(94, x.progress * 88 + 4));
+              return `<span class="racer-dot team-${x.team === "B" ? "b" : "a"} ${st.phase === "ended" && winnerIds.has(x.clientId) ? "winner" : ""}" style="left:${left}%">
+                <span class="rd-ava">${escapeHtml((x.name || "?").slice(0, 1))}</span>${escapeHtml(x.name)}
+              </span>`;
+            }).join("")}
+          </div>`;
+        }).join("")}
+      </div>`;
+    }
+
+    else if (key === "dog") {
+      timerHtml = defaultTimer();
+      const levels = r.levels || {};
+      const items = Object.entries(levels).map(function (it) {
+        const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+        return { id: it[0], name: p ? p.name : "참가자", team: p ? p.team : "A", level: it[1] || 0 };
+      }).sort(function (a, b) { return b.level - a.level; });
+      const top = items[0];
+      const maxLevel = top ? top.level : 0;
+      bodyHtml = `<div class="dog-arena">
+          <div class="dog-visual">
+            <div class="dog-emoji">${maxLevel > 0 ? "🐶" : "🐕"}</div>
+            <div class="dog-wave">${maxLevel > 75 ? "멍! 멍! 🐾" : maxLevel > 35 ? "멍…! 🐾" : "… zZ"}</div>
+            <div class="dog-meter"><div class="dog-meter-fill" style="width:${Math.round(maxLevel)}%"></div></div>
+            <div class="balloon-sub">${top && maxLevel > 0 ? escapeHtml(top.name) + " · " + Math.round(maxLevel) + "/100" : "아직 조용해요 — 강아지를 불러 주세요!"}</div>
+          </div>
+          <div class="dog-live-list">
+            ${items.slice(0, 8).map(function (x, i) {
+              const initial = (x.name || "?").slice(0, 1);
+              return `<div class="db-live-row">
+                <span class="avatar-dot team-${x.team === "B" ? "b" : "a"}">${escapeHtml(initial)}</span>
+                <span class="db-name">${escapeHtml(x.name)}</span>
+                <div class="db-track"><div class="db-fill" style="width:${Math.max(2, Math.round(x.level))}%"></div></div>
+                <span class="db-val">${Math.round(x.level)}<small>/100</small></span>
+              </div>`;
+            }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
+          </div>
+        </div>`;
+    }
+
+    else if (key === "kart") {
+      timerHtml = defaultTimer();
+      const players = r.players || {};
+      const entries = Object.entries(players).map(function (it) {
+        const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+        return { id: it[0], name: p ? p.name : "참가자", team: p ? p.team : "A", ...it[1] };
+      });
+      const winnerIds = new Set((r.winners || []).map(function (w) { return w.clientId; }));
+      let teamBars = "";
+      if (r.teamMode && r.teamStats) {
+        teamBars = `<div class="kart-team-bars">${["A", "B"].map(function (t) {
+          const s = r.teamStats[t] || { avg: 0, count: 0, finished: 0 };
+          return `<div class="kart-team-bar team-${t === "B" ? "b" : "a"}">
+            <span class="team-pill ${t === "B" ? "team-b" : "team-a"}">${teamName(t)}</span>
+            <div class="kt-progress"><div class="kt-fill" style="width:${Math.round(s.avg || 0)}%"></div></div>
+            <b>${Math.round(s.avg || 0)}%</b>
+          </div>`;
+        }).join("")}</div>`;
+      }
+      bodyHtml = `<div class="kart-track-wrap">
+        ${teamBars}
+        <div class="kart-lanes">
+          ${[0, 1, 2].map(function (ln) {
+            const segs = (r.segments || []).filter(function (s) { return s.lane === ln; });
+            const karts = entries.filter(function (x) { return x.lane === ln; });
+            return `<div class="kart-lane">
+              <span class="kart-finish-line"></span>
+              ${segs.map(function (s) {
+                return `<span class="kart-seg ${s.type}" style="left:${s.at}%" title="${s.type === "boost" ? "부스터" : "장애물"}">${s.type === "boost" ? "💨" : "🪨"}</span>`;
+              }).join("")}
+              ${karts.map(function (x) {
+                const left = Math.max(3.5, Math.min(95, x.progress * 0.9 + 3));
+                return `<span class="kart-kart ${st.phase === "ended" && winnerIds.has(x.id) ? "mine" : ""}" style="left:${left}%">
+                  <span class="kart-kart-name">${escapeHtml(x.name)}</span>${x.team === "B" ? "🏎️" : "🏎️"}
+                </span>`;
+              }).join("")}
+            </div>`;
+          }).join("")}
+        </div>
+        <div class="small muted" style="text-align:center">⬅️ ➡️ 3레인 조종 · 🚀 부스터 3.5초마다 충전 · 💨부스터 / 🪨장애물을 피하세요!</div>
+      </div>`;
+    }
+
+    else if (key === "snowball") {
+      timerHtml = defaultTimer();
+      const target = computeSnowTarget(r, now);
+      const shots = (r.shots || []).slice(-10);
+      const scores = r.scores || {};
+      const entries = Object.entries(scores).map(function (it) {
+        const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+        return { id: it[0], name: p ? p.name : "참가자", score: it[1] || 0, throws: (r.throws || {})[it[0]] || 0 };
+      }).sort(function (a, b) { return b.score - a.score; });
+      bodyHtml = `<div class="snow-arena">
+          <div class="snow-field">
+            ${[20, 40, 60, 80].map(function (x) { return `<div class="snow-gridline" style="left:${x}%"><span>${x}</span></div>`; }).join("")}
+            <div class="snow-target-zone" id="snowTargetZone" style="left:${target}%"><span style="font-family:var(--mono);font-size:11px;color:#a9f2ff;font-weight:800">HIT ±12</span></div>
+            <div class="snow-gold-zone" id="snowGoldZone" style="left:${target}%">⭐<small>GOLD +40</small></div>
+            ${shots.map(function (s) {
+              return `<span class="snow-shot-mark ${s.golden ? "golden" : ""} ${s.points ? "" : "miss"}" style="left:${Math.max(3, Math.min(97, s.power))}%">
+                <span class="ss-ball">${s.golden ? "🌟" : "❄️"}</span><span>${escapeHtml(s.name)}${s.points ? " +" + s.points : ""}</span>
+              </span>`;
+            }).join("")}
+          </div>
+          <div class="snow-arena-bottom">
+            <div class="snow-score-chips">
+              ${entries.slice(0, 10).map(function (x) {
+                return `<span class="snow-score-chip">${escapeHtml(x.name)} <b>${x.score}점</b> <span class="muted">(${x.throws}/${r.maxThrows})</span></span>`;
+              }).join("") || `<span class="empty-note">아직 기록이 없어요.</span>`}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    else if (key === "bowling") {
+      timerHtml = defaultTimer();
+      const players = r.players || {};
+      const entries = Object.entries(players).map(function (it) {
+        const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+        return { id: it[0], name: p ? p.name : "참가자", team: p ? p.team : "A", ...it[1] };
+      });
+      let latest = null, latestName = "";
+      entries.forEach(function (pe) {
+        if (pe.lastRoll && (!latest || pe.lastRoll.at > latest.at)) { latest = pe.lastRoll; latestName = pe.name; }
+      });
+      const remainingForDeck = latest ? latest.remaining : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+      const sorted = entries.slice().sort(function (a, b) { return b.total - a.total; });
+      bodyHtml = `<div class="bowl-arena">
+          <div class="bowl-pins-panel">
+            <div class="roll-flash" style="font-size:clamp(18px,2vw,30px);color:#ffe6bf">${latest ? `${escapeHtml(latestName)} · ${latest.knocked}핀!` : "무대 레인 · 첫 투구를 기다리는 중"}</div>
+            <div class="bowl-lane-mini">${Q.pinDeckHtml(remainingForDeck, "bowl-lane-big")}</div>
+            <div class="bowl-info">${latest ? `${latest.frame + 1}프레임 ${latest.roll}번째 굴림 · 남은 핀 ${latest.remaining.length}개` : "3프레임 · 각 프레임 최대 2번 굴리기"}</div>
+          </div>
+          <div class="bowl-live-list">
+            ${sorted.slice(0, 7).map(function (x, i) {
+              const initial = (x.name || "?").slice(0, 1);
+              return `<div class="bowl-live-row">
+                <span class="avatar-dot team-${x.team === "B" ? "b" : "a"}">${escapeHtml(initial)}</span>
+                <span class="bl-name">${escapeHtml(x.name)} <span class="bl-frame">${x.done ? "완료" : (x.frame + 1) + "F/" + x.roll + "R"}</span></span>
+                <div class="bl-bar"><div class="bl-fill" style="width:${Math.round(x.total / 30 * 100)}%"></div></div>
+                <span class="bl-val">${x.total}핀</span>
+              </div>`;
+            }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
+          </div>
+        </div>`;
+    }
+
+    else if (key === "decibel") {
+      timerHtml = defaultTimer();
+      const peaks = r.peaks || {}, latest = r.latest || {};
+      const items = Object.entries(peaks).map(function (it) {
+        const p = (st.players || []).find(function (x) { return x.id === it[0]; });
+        return { id: it[0], name: p ? p.name : "참가자", team: p ? p.team : "A", peak: it[1] || 0, live: latest[it[0]] || 30 };
+      }).sort(function (a, b) { return b.peak - a.peak; });
+      const top = items[0] || { name: "아직 없음", peak: 0, live: 30 };
+      const maxLive = Math.max(30, ...items.map(function (x) { return x.live; }));
+      const needlePct = Math.max(0, Math.min(100, ((maxLive - 30) / 90) * 100));
+      let rightPanel;
+      if (st.phase === "ended") {
+        rightPanel = `<div class="decibel-top5">
+          <div class="small muted" style="font-weight:800;margin-bottom:2px">🏆 최종 TOP 5 · 피크 데시벨</div>
+          ${(r.winners || []).map(function (w, i) {
+            return `<div class="decibel-top5-row rank-${i + 1}">
+              <span class="t5-rank">${i + 1}</span>
+              <span class="t5-name">${escapeHtml(w.name)}</span>
+              <span class="team-pill ${w.team === "B" ? "team-b" : "team-a"}">${teamName(w.team)}</span>
+              <span class="t5-db">${Number(w.peakDb).toFixed(1)} dB</span>
+              <span class="t5-pts">+${w.points}점</span>
+            </div>`;
+          }).join("") || `<div class="empty-note">기록된 데시벨이 없어요.</div>`}
+        </div>`;
+      } else {
+        rightPanel = `<div class="decibel-live-list">
+          ${items.slice(0, 8).map(function (x) {
+            const initial = (x.name || "?").slice(0, 1);
+            return `<div class="decibel-live-row">
+              <span class="avatar-dot team-${x.team === "B" ? "b" : "a"}">${escapeHtml(initial)}</span>
+              <span class="dl-name">${escapeHtml(x.name)}</span>
+              <div class="dl-track"><div class="dl-fill" style="width:${Math.max(2, Math.round((x.peak - 30) / 90 * 100))}%"></div></div>
+              <span class="dl-val">${x.peak > 0 ? x.peak.toFixed(1) + " dB" : "—"}</span>
+            </div>`;
+          }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
+        </div>`;
+      }
+      bodyHtml = `<div class="decibel-top">
+          <div class="decibel-hero-box">
+            <div class="live-eyebrow" style="margin-bottom:0"><span class="live-dot"></span> LIVE PEAK</div>
+            <div class="decibel-max-line"><span class="decibel-max-num">${top.peak > 0 ? top.peak.toFixed(1) : "—"}</span><span class="decibel-max-unit">dB</span></div>
+            <div class="decibel-max-name">${escapeHtml(top.peak > 0 ? top.name : "소리를 질러 주세요!")}</div>
+            <div class="decibel-hero-name">실시간 최고 음량 <b style="color:#fff">${maxLive.toFixed(1)} dB</b></div>
+            <div class="decibel-scale"><div class="decibel-scale-needle" style="left:${needlePct}%"></div></div>
+            <div class="decibel-scale-ticks"><span>30</span><span>50</span><span>70</span><span>90</span><span>110</span><span>120</span></div>
+            <div class="decibel-hero-name">📢 가장 큰 소리로 Peak dB를 남기세요! <b style="color:var(--yellow)">Top 5 시상</b></div>
+          </div>
+          ${rightPanel}
+        </div>`;
+    }
+
+    else {
+      timerHtml = defaultTimer();
+      bodyHtml = `<div class="empty-note">게임 준비 중…</div>`;
+    }
+
+    setStageHtml(stageShell(st, r, timerHtml, bodyHtml));
+  }
+
+  function setStageHtml(html) {
+    if (html === stageHtmlCache) return;
+    stageHtmlCache = html;
+    els.hostStage.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------------ lotto draw machine (canvas)
+  function mountLottoDrum(st, r) {
+    const canvas = document.getElementById("lottoDrumCanvas");
+    if (!canvas) return;
+    if (lottoRaf) cancelAnimationFrame(lottoRaf);
+    lottoRaf = 0;
+    const ctx = canvas.getContext("2d");
+    const candidates = r.candidates || [];
+    const revealedNums = new Set((r.winners || []).map(function (w) { return Number(w.drawNumber); }));
+    let pool = candidates.slice();
+    if (pool.length > 24) {
+      const step = pool.length / 24;
+      const sample = [];
+      for (let i = 0; i < 24; i++) sample.push(pool[Math.floor(i * step)]);
+      pool = sample;
+    }
+    let balls = pool.filter(function (c) { return !revealedNums.has(Number(c.drawNumber)); });
+    if (balls.length < 4) balls = pool.slice();
+    if (!balls.length) {
+      // fallback decorative balls if no candidates (should not happen)
+      for (let i = 1; i <= 8; i++) balls.push({ drawNumber: i, name: "" });
+    }
+    // Add a few background balls so the drum feels full even with a small group
+    let extra = 1;
+    const used = new Set(balls.map(function (b) { return Number(b.drawNumber); }));
+    while (balls.length < 12 && extra < 80) {
+      if (!used.has(extra)) { balls.push({ drawNumber: extra, decoy: true }); used.add(extra); }
+      extra += 1;
+    }
+    const startedAt = r.startedAt;
+    const ended = st.phase === "ended";
+    const W = canvas.width, H = canvas.height;
+    const cx = W * 0.42, cy = H * 0.47, R = W * 0.305;
+    const trayHint = (r.winners || []).length;
+    function drawBall(x, y, rad, num, pop) {
+      const c = Q.lottoColor(num);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(x, y + rad * 0.22, rad * 0.95, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.28)"; ctx.fill();
+      const g = ctx.createRadialGradient(x - rad * 0.35, y - rad * 0.4, rad * 0.08, x, y, rad);
+      g.addColorStop(0, "rgba(255,255,255,0.96)");
+      g.addColorStop(0.22, c.ring);
+      g.addColorStop(0.52, c.bg);
+      g.addColorStop(1, "rgba(0,0,0,0.50)");
+      ctx.beginPath(); ctx.arc(x, y, rad * (pop ? 1.12 : 1), 0, Math.PI * 2);
+      ctx.fillStyle = g; ctx.fill();
+      ctx.lineWidth = Math.max(3, rad * 0.13); ctx.strokeStyle = "rgba(255,255,255,0.78)"; ctx.stroke();
+      ctx.fillStyle = c.fg;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.font = "900 " + Math.max(13, rad * 0.86) + "px 'JetBrains Mono', Consolas, monospace";
+      ctx.fillText((num != null ? "#" + num : "?"), x, y + 1);
+      // tiny gloss
+      ctx.beginPath(); ctx.ellipse(x - rad * 0.32, y - rad * 0.42, rad * 0.25, rad * 0.14, -0.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,255,255,0.48)"; ctx.fill();
+      ctx.restore();
+    }
+    function frame() {
+      const stillCanvas = document.getElementById("lottoDrumCanvas");
+      if (!stillCanvas) { lottoRaf = 0; return; }
+      const t = (serverNow() - startedAt) / 1000;
+      const speedScale = ended ? 0.22 : 1.0;
+      ctx.clearRect(0, 0, W, H);
+
+      // machine stand + base
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 12, 32, 0.85)";
+      ctx.strokeStyle = "rgba(255,255,255,0.24)";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(cx - R - 22, cy + R + 28, (R + 22) * 2, 48, 20);
+      else ctx.rect(cx - R - 22, cy + R + 28, (R + 22) * 2, 48);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - R * 0.55, cy + R + 12); ctx.lineTo(cx - R * 0.26, cy + R + 30);
+      ctx.moveTo(cx + R * 0.55, cy + R + 12); ctx.lineTo(cx + R * 0.26, cy + R + 30);
+      ctx.stroke();
+      ctx.restore();
+
+      // outer chrome chamber ring
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R + 26, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(8, 12, 32, 0.9)"; ctx.fill();
+      const ringG = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+      ringG.addColorStop(0, "#fff4bd"); ringG.addColorStop(0.3, "#ffd84d");
+      ringG.addColorStop(0.55, "#ff7a4f"); ringG.addColorStop(0.8, "#c084fc"); ringG.addColorStop(1, "#39e5ff");
+      ctx.beginPath(); ctx.arc(cx, cy, R + 15, 0, Math.PI * 2);
+      ctx.lineWidth = 16; ctx.strokeStyle = ringG; ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+      const glass = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.36, R * 0.08, cx, cy, R * 1.08);
+      glass.addColorStop(0, "rgba(178, 221, 255, 0.34)");
+      glass.addColorStop(0.5, "rgba(45, 66, 150, 0.35)");
+      glass.addColorStop(1, "rgba(4, 8, 24, 0.92)");
+      ctx.fillStyle = glass; ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.stroke();
+      // swirl airflow lines
+      for (let k = 0; k < 4; k++) {
+        const a = t * (0.75 + k * 0.16) * speedScale + k * 1.7;
+        ctx.beginPath(); ctx.arc(cx, cy, R * (0.34 + k * 0.13), a, a + 0.85);
+        ctx.strokeStyle = "rgba(255,255,255," + (0.13 + k * 0.025) + ")";
+        ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.stroke();
+      }
+      ctx.restore();
+
+      // swirling numbered balls
+      const n = balls.length;
+      for (let i = 0; i < n; i++) {
+        const b = balls[i];
+        const dir = i % 2 === 0 ? 1 : -1;
+        const speed = (1.25 + (i % 5) * 0.13) * dir * speedScale;
+        const ang = i * 2.399 + t * speed;
+        const wob = 0.5 + 0.42 * Math.sin(t * (1.2 + (i % 4) * 0.2) * speedScale + i * 1.7);
+        const rad = (R - 42) * Math.pow(Math.max(0.16, wob), 0.72);
+        let x = cx + Math.cos(ang) * rad;
+        let y = cy + Math.sin(ang * 1.14 + i * 0.65) * rad * 0.9;
+        const dx = x - cx, dy = y - cy, dist = Math.hypot(dx, dy);
+        const maxD = R - 44;
+        if (dist > maxD && dist > 0) { x = cx + dx / dist * maxD; y = cy + dy / dist * maxD; }
+        const ballRad = clamp(W * 0.033, 22, 28);
+        const pop = b.decoy ? false : (revealedNums.size > 0 && trayHint > 0 && i < revealedNums.size);
+        drawBall(x, y, ballRad, b.drawNumber, pop);
+      }
+
+      // shaft / chute to the right
+      ctx.save();
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(cx + R + 2, cy + R * 0.52, W * 0.13, 26, 13);
+      else ctx.rect(cx + R + 2, cy + R * 0.52, W * 0.13, 26);
+      ctx.fillStyle = "rgba(8,12,32,0.82)"; ctx.fill();
+      ctx.strokeStyle = "rgba(255,216,77,0.7)"; ctx.lineWidth = 4; ctx.stroke();
+      ctx.fillStyle = "#ffe698";
+      ctx.font = "800 18px Pretendard, 'Malgun Gothic', sans-serif";
+      ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.fillText("OUT ➜", cx + R + 20, cy + R * 0.52 + 14);
+      ctx.restore();
+
+      lottoRaf = requestAnimationFrame(frame);
+    }
+    lottoRaf = requestAnimationFrame(frame);
+  }
+
+  // ------------------------------------------------------------------ local ticker (timer, reaction, snow, countdown)
+  function hostTick() {
+    els.headerClock.textContent = formatClock(new Date());
+    if (!state) return;
+    updateCountdownOverlay();
+
+    // Update generic stage timer text
+    const timerEl = document.getElementById("gsTimer");
+    if (timerEl && state.phase === "playing") {
+      const endsAt = Number(timerEl.dataset.endsAt || 0);
+      if (endsAt) {
+        const rem = Math.max(0, (endsAt - serverNow()) / 1000);
+        timerEl.textContent = formatSec(rem);
+        timerEl.classList.toggle("urgent", rem <= 5);
+      }
+    }
+
+    // Reaction 10s: update the visible timer during first 3 seconds, and switch stage at hideAt.
+    if (state.activeGame === "reaction" && state.phase === "playing" && state.round && !state.round.preview) {
+      const r = state.round;
+      const now = serverNow();
+      if (now < r.hideAt) {
+        const txt = ((now - r.startedAt) / 1000).toFixed(2);
+        const tEl = document.getElementById("gsReactionTimer");
+        const bEl = document.getElementById("gsReactionBig");
+        if (tEl) tEl.textContent = txt + "초";
+        if (bEl) bEl.textContent = txt;
+      } else {
+        const key = String(r.startedAt) + "-hidden";
+        if (reactionRenderedFor !== key) {
+          reactionRenderedFor = key;
+          renderHostStage();
+        }
+      }
+    }
+
+    // Snowball live moving target
+    if (state.activeGame === "snowball" && state.round && !state.round.preview && state.phase === "playing") {
+      const target = computeSnowTarget(state.round, serverNow());
+      const z1 = document.getElementById("snowTargetZone");
+      const z2 = document.getElementById("snowGoldZone");
+      if (z1) z1.style.left = target + "%";
+      if (z2) z2.style.left = target + "%";
+    }
+  }
+
+  // ------------------------------------------------------------------ boot
+  initStatic();
+  connect();
+  setInterval(hostTick, 60);
+})();

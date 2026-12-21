@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070a18">
+  <title>관객 참여 · MC 송명인 QR 레크리에이션</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="aud-body">
+  <div class="aud-shell">
+    <header class="aud-topbar">
+      <div class="aud-brand">
+        <div class="ab-title" id="audTitle">MC 송명인 QR 레크리에이션</div>
+        <div class="ab-sub">📱 관객 모바일 컨트롤러 · <span id="audConnText">연결 중…</span></div>
+      </div>
+      <div class="aud-who" id="audWho" style="display:none">
+        <span class="conn-dot" id="connDot"></span>
+        <button type="button" class="aud-me-chip" id="audMeChip" title="이름 변경">
+          <span class="avatar-dot team-a" id="audMeAva">나</span>
+          <span id="audMeName">참가자</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Join screen -->
+    <section id="joinScreen" class="join-card">
+      <div class="join-hero">
+        <div class="jh-icon">🎉</div>
+        <h1>이벤트 입장</h1>
+        <p>닉네임을 정하고 입장하면<br>무대 화면과 실시간으로 게임이 진행돼요!</p>
+        <div class="join-live">🟢 지금 <b id="joinLiveCount">0</b>명 접속 중 · <span id="joinRoomMode">개인전</span></div>
+      </div>
+      <form id="joinForm" class="join-form" autocomplete="off">
+        <label for="nicknameInput">닉네임 (최대 12자)</label>
+        <input type="text" id="nicknameInput" name="nickname" maxlength="12" placeholder="예: 송명인 / 1팀 철수" enterkeyhint="go" required>
+        <div id="joinTeamWrap" style="display:none">
+          <label>팀 선택</label>
+          <div class="team-pick" id="joinTeamPick">
+            <button type="button" data-team="auto" class="auto active">✨ 자동 배정</button>
+            <button type="button" data-team="A" class="team-a">🔴 레드팀</button>
+            <button type="button" data-team="B" class="team-b">🔵 블루팀</button>
+          </div>
+        </div>
+        <button type="submit" class="btn primary block" id="btnJoin">🎮 입장하기</button>
+        <div class="join-note">💡 입장 후에도 화면 하단에서 응원 메시지와 이모지 탄막을 보낼 수 있어요. 마이크 게임은 HTTPS(또는 localhost)에서 마이크 권한이 필요합니다.</div>
+      </form>
+    </section>
+
+    <!-- Joined main -->
+    <main id="audMain" class="aud-main hidden">
+      <div class="aud-status-card">
+        <div class="asc-left">
+          <span class="asc-ico" id="ascIco">🎮</span>
+          <div class="asc-game">
+            <div class="asc-title" id="ascTitle">입장 완료!</div>
+            <div class="asc-sub" id="ascSub">호스트가 게임을 시작하길 기다리는 중…</div>
+          </div>
+        </div>
+        <div class="asc-right">
+          <div class="asc-score" id="ascScore">0</div>
+          <div class="asc-score-label">내 점수</div>
+        </div>
+      </div>
+      <div id="audMyLottoBar" class="aud-my-lotto hidden"></div>
+      <div class="controller-wrap" id="controllerWrap">
+        <div id="controller" class="ctrl-card"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Synced countdown overlay -->
+  <div id="audCountdown" class="aud-countdown hidden"></div>
+
+  <!-- Chat dock -->
+  <div id="chatDock" class="chat-dock hidden">
+    <div class="chat-box">
+      <div class="chat-emoji-row" id="chatEmojiRow">
+        <button type="button" data-emoji="👏">👏</button>
+        <button type="button" data-emoji="😂">😂</button>
+        <button type="button" data-emoji="🔥">🔥</button>
+        <button type="button" data-emoji="🎉">🎉</button>
+        <button type="button" data-emoji="❤️">❤️</button>
+        <button type="button" data-emoji="👍">👍</button>
+        <button type="button" data-emoji="😱">😱</button>
+      </div>
+      <div class="chat-input-row">
+        <input type="text" id="chatInput" maxlength="80" placeholder="응원 메시지 · 탄막 보내기" enterkeyhint="send" autocomplete="off">
+        <button type="button" id="btnChatSend" class="chat-send">보내기</button>
+      </div>
+      <div class="chat-sub-row">
+        <button type="button" id="btnBoardPost" class="chat-board-btn">📋 자유 보드에 올리기</button>
+        <span class="chat-tip">큰 화면에 탄막으로 떠요!</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast-host"></div>
+  <script src="/static/common.js"></script>
+  <script src="/static/audience.js"></script>
+</body>
+</html>
