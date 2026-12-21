@@ -61,6 +61,12 @@ class WSClient:
                 except Exception:
                     continue
                 mtype = msg.get("type")
+                if mtype == "ping":
+                    try:
+                        await self.ws.send(json.dumps({"type": "pong"}))
+                    except Exception:
+                        pass
+                    continue
                 if mtype == "ack" and msg.get("reqId") in self._pending:
                     fut = self._pending.pop(msg["reqId"])
                     if not fut.done():
@@ -306,6 +312,21 @@ async def run_tests():
         assert_true(aud.st["round"].get("explain") == ox_cfg["explain"], "public OX state should expose explain after reveal")
         oxw = hst["round"]["winners"]
         assert_true(len(oxw) == 1 and oxw[0]["clientId"] == client_id and oxw[0].get("choice") == "O" and "points" not in oxw[0], f"ox winner wrong: {oxw}")
+        # ⭕❌ OX 포인트 모드: 정답 시 +100P + 빠른 정답 보너스(최대 +50P)
+        ox_gain = hst["round"]["pointsAwarded"].get(client_id, 0)
+        assert_true(100 <= ox_gain <= 150, f"ox correct answer should earn 100~150 OX points: {ox_gain}")
+        assert_true(hst["oxPoints"].get(client_id) == ox_gain and hst["oxRoundsPlayed"] >= 1,
+                    f"oxPoints/oxRoundsPlayed wrong: {hst.get('oxPoints')} / {hst.get('oxRoundsPlayed')}")
+        assert_true(hst["oxRanking"] and hst["oxRanking"][0]["clientId"] == client_id and hst["oxRanking"][0]["points"] == ox_gain,
+                    f"ox ranking wrong: {hst['oxRanking']}")
+        ast = await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", label="aud ox ended")
+        assert_true(ast["oxPoints"].get(client_id) == ox_gain and ast["oxRanking"][0]["clientId"] == client_id,
+                    "public OX points/ranking missing")
+        assert_true(ast["round"]["pointsAwarded"].get(client_id) == ox_gain and ast["round"]["answers"][client_id].get("points") == ox_gain,
+                    f"public round points wrong: {ast['round'].get('pointsAwarded')}")
+        assert_true("P" in ast["round"]["standings"][0]["extra"] and "정답" in ast["round"]["standings"][0]["extra"],
+                    f"ox standings should include points: {ast['round']['standings']}")
+        assert_true("oxEliminatedIds" not in hst and "oxEliminatedIds" not in ast, "OX elimination fields must not exist (points mode)")
 
         # Chosung
         await remote.rpc("game:select", game="chosung")
@@ -459,6 +480,8 @@ async def run_tests():
         await host.wait_state(lambda s: len(s["round"]["answers"]) >= 2 and any(a["choice"] == s["round"]["answer"] for a in s["round"]["answers"].values()), timeout=6, label="demo ox answers incl correct")
         hst = await finish_if_playing("ox")
         assert_true(hst["round"]["revealed"] and len(hst["round"]["winners"]) >= 1, "demo ox winners/reveal missing")
+        assert_true(any(v > 0 for k, v in (hst.get("oxPoints") or {}).items() if str(k).startswith("demo-")),
+                    f"demo OX players should earn OX points: {hst.get('oxPoints')}")
 
         # 3 chosung
         await remote.rpc("game:select", game="chosung")
@@ -577,6 +600,415 @@ async def run_tests():
         r = await remote.rpc("score:reset")
         assert_true(r.get("ok") is False, f"score:reset should be rejected: {r}")
         print("   OK: cumulative score system fully removed (no score/leaderboard/points; score:reset rejected)")
+
+        # ------------------------------------------------------------ 9. OX 포인트 모드 (탈락 없음 · 멀티 라운드 누적)
+        print("9) ⭕❌ OX points mode (no elimination, accumulation across rounds, ox:reset_points) ...")
+        await remote.rpc("game:select", game="ox")
+        await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "idle", label="ox pts idle")
+        await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "idle", label="aud ox pts idle")
+        r = await remote.rpc("ox:reset_points")
+        assert_true(r["ok"] and all(v == 0 for v in (r.get("oxPoints") or {}).values()) and r.get("oxRoundsPlayed") == 0, f"ox:reset_points failed: {r}")
+        await host.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and all(v == 0 for v in (s.get("oxPoints") or {}).values()), label="ox pts cleared host")
+        cid_a = "oxa-" + uuid.uuid4().hex[:8]
+        cid_b = "oxb-" + uuid.uuid4().hex[:8]
+        async with WSClient("audience") as aud_a, WSClient("audience") as aud_b:
+            ra = await aud_a.rpc("player:join", clientId=cid_a, nickname="정답왕", team="auto")
+            rb = await aud_b.rpc("player:join", clientId=cid_b, nickname="도전자", team="auto")
+            assert_true(ra["ok"] and rb["ok"], f"extra ox players join failed: {ra} {rb}")
+            await host.wait_state(
+                lambda s: any(p["id"] == cid_a for p in s["players"]) and any(p["id"] == cid_b for p in s["players"]) and s["connectedCount"] == 3,
+                label="ox 3 players ready")
+
+            # --- Round 1: 테스터 정답, 정답왕 오답, 도전자 미응답 → 탈락 없음, 0P/획득P만 반영
+            r = await remote.rpc("game:start", game="ox", config={
+                "question": "OX 포인트 1번: 정답은 O", "answer": "O", "explain": "1번 해설", "deckPos": 1, "deckTotal": 10})
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="ox pts r1 playing")
+            r1 = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+            r2 = await aud_a.rpc("game:action", action={"type": "choice", "choice": "X"})
+            assert_true(r1["ok"] and r2["ok"], f"ox r1 answers failed: {r1} {r2}")
+            await remote.rpc("game:control", action="finish")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", label="ox pts r1 ended")
+            rd = hst["round"]
+            pa = rd["pointsAwarded"]
+            g1 = pa.get(client_id, 0)
+            assert_true(100 <= g1 <= 150, f"correct answer should earn 100~150P: {pa}")
+            assert_true(pa.get(cid_a) == 0 and pa.get(cid_b) == 0, f"wrong/none should earn 0P: {pa}")
+            assert_true(hst["oxPoints"].get(client_id) == g1 and hst["oxPoints"].get(cid_a, 0) == 0 and hst["oxPoints"].get(cid_b, 0) == 0,
+                        f"oxPoints map wrong after r1: {hst['oxPoints']}")
+            assert_true(hst["oxRoundsPlayed"] == 1, f"oxRoundsPlayed should be 1: {hst['oxRoundsPlayed']}")
+            rk = hst["oxRanking"]
+            assert_true(rk[0]["clientId"] == client_id and rk[0]["points"] == g1 and rk[0]["rank"] == 1,
+                        f"ox ranking after r1 wrong: {rk}")
+            assert_true(all(p.get("connected") for p in hst["players"]), "nobody should be removed/eliminated in OX points mode")
+            assert_true("oxEliminatedIds" not in hst, "OX elimination field should not exist")
+            await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, label="aud ox r1 ended")
+
+            # --- Round 2: 1라운드에서 틀리거나 미응답한 참가자도 그대로 참여 가능 (탈락 없음)
+            r = await remote.rpc("game:start", game="ox", config={
+                "question": "OX 포인트 2번: 정답은 X", "answer": "X", "explain": "2번 해설", "deckPos": 2, "deckTotal": 10})
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=6, label="ox pts r2 playing")
+            ra2 = await aud_a.rpc("game:action", action={"type": "choice", "choice": "X"})
+            rb2 = await aud_b.rpc("game:action", action={"type": "choice", "choice": "X"})
+            rt2 = await aud.rpc("game:action", action={"type": "choice", "choice": "X"})
+            assert_true(ra2["ok"] and rb2["ok"] and rt2["ok"], f"everyone must be able to answer round 2 (no elimination): {ra2} {rb2} {rt2}")
+            # 전원 응답 → 자동 종료(650ms)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", timeout=6, label="ox pts r2 auto ended")
+            assert_true(hst["round"]["revealed"] is True, "ox round2 should auto-reveal when all answered")
+            p2 = hst["round"]["pointsAwarded"]
+            assert_true(all(100 <= p2.get(c, 0) <= 150 for c in (client_id, cid_a, cid_b)), f"round2 correct points wrong: {p2}")
+            assert_true(hst["oxPoints"][client_id] == g1 + p2[client_id], f"points should accumulate: {hst['oxPoints']} vs {g1}+{p2[client_id]}")
+            assert_true(hst["oxPoints"][cid_a] == p2[cid_a] and hst["oxPoints"][cid_b] == p2[cid_b], f"round2 accumulation wrong: {hst['oxPoints']}")
+            assert_true(hst["oxRoundsPlayed"] == 2, f"oxRoundsPlayed should be 2: {hst['oxRoundsPlayed']}")
+            total_after_r2 = hst["oxPoints"][client_id]
+
+            # --- ox:reset_points → 모든 OX 포인트/진행 수 초기화
+            r = await remote.rpc("ox:reset_points")
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and all(v == 0 for v in (s.get("oxPoints") or {}).values()), label="ox reset_points host")
+            await aud.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and all(v == 0 for v in (s.get("oxPoints") or {}).values()), label="ox reset_points public")
+            assert_true("초기화" in r.get("message", ""), f"ox reset_points message missing: {r}")
+
+            # --- Round 3 (초기화 후 새 세트): 정답왕만 오답 → 0P, 나머지 정답 누적, 여전히 전원 참여 가능
+            r = await remote.rpc("game:start", game="ox", config={
+                "question": "OX 포인트 3번: 정답은 O", "answer": "O", "explain": "3번 해설", "deckPos": 1, "deckTotal": 10})
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1 and s.get("oxRoundsPlayed") == 0, timeout=6, label="ox pts r3 playing")
+            r3a = await aud_a.rpc("game:action", action={"type": "choice", "choice": "X"})
+            r3b = await aud_b.rpc("game:action", action={"type": "choice", "choice": "O"})
+            r3t = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+            assert_true(r3a["ok"] and r3b["ok"] and r3t["ok"], f"ox r3 answers failed: {r3a} {r3b} {r3t}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", timeout=6, label="ox pts r3 ended")
+            p3 = hst["round"]["pointsAwarded"]
+            assert_true(p3.get(cid_a) == 0 and 100 <= p3.get(cid_b, 0) <= 150 and 100 <= p3.get(client_id, 0) <= 150, f"round3 points wrong: {p3}")
+            assert_true(hst["oxPoints"][cid_a] == 0 and hst["oxPoints"][cid_b] == p3[cid_b] and hst["oxPoints"][client_id] == p3[client_id],
+                        f"round3 accumulation after reset wrong: {hst['oxPoints']}")
+            print(f"   OK: round1 tester +{g1}P / wrong+none 0P · round2 all answered → accumulated {total_after_r2}P · ox:reset_points cleared · round3 wrong player still answered")
+
+            # --- 전체 초기화(game:winners:reset)도 OX 포인트를 함께 초기화
+            r = await remote.rpc("game:winners:reset")
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and all(v == 0 for v in (s.get("oxPoints") or {}).values()) and s.get("drawnCount") == 0,
+                                  label="winners reset clears ox points")
+            print("   OK: game:winners:reset also clears OX points")
+        # 위 async with 종료 → aud_a/aud_b WebSocket 종료 → 즉시 오프라인 반영 확인
+        await host.wait_state(lambda s: s["connectedCount"] == 1 and all(not p["connected"] for p in s["players"] if p["id"] in (cid_a, cid_b)),
+                              timeout=1.5, label="extra WS clients disconnect reflected immediately")
+
+        # ------------------------------------------------------------ 10. 즉시 나가기 반영 (/api/leave + WS disconnect)
+        print("10) Immediate leave reflection (/api/leave beacon + WS disconnect + rejoin) ...")
+        cid_c = "leave-" + uuid.uuid4().hex[:8]
+        async with WSClient("audience") as aud_c:
+            rc = await aud_c.rpc("player:join", clientId=cid_c, nickname="나가는사람", team="auto")
+            assert_true(rc["ok"], f"leave test join failed: {rc}")
+            hst = await host.wait_state(lambda s: s["connectedCount"] == 2 and any(p["id"] == cid_c and p["connected"] for p in s["players"]),
+                                        timeout=3, label="leaver joined")
+            orig_draw = next(p["drawNumber"] for p in hst["players"] if p["id"] == cid_c)
+            # navigator.sendBeacon 스타일(text/plain 본문)로 POST /api/leave
+            req = urllib.request.Request(
+                BASE + "/api/leave", data=json.dumps({"clientId": cid_c}).encode("utf-8"), method="POST",
+                headers={"Content-Type": "text/plain;charset=UTF-8"})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                lr = json.loads(resp.read().decode("utf-8"))
+            assert_true(lr.get("ok") and lr.get("removed") is True, f"/api/leave response wrong: {lr}")
+            t0 = time.monotonic()
+            await host.wait_state(lambda s: s["connectedCount"] == 1 and any(p["id"] == cid_c and not p["connected"] for p in s["players"]),
+                                  timeout=1.5, label="host reflects /api/leave immediately")
+            await remote.wait_state(lambda s: s["connectedCount"] == 1 and any(p["id"] == cid_c and not p["connected"] for p in s["players"]),
+                                    timeout=1.5, label="remote reflects /api/leave immediately")
+            await aud.wait_state(lambda s: s["connectedCount"] == 1 and any(p["id"] == cid_c and not p["connected"] for p in s["players"]),
+                                 timeout=1.5, label="public reflects /api/leave immediately")
+            assert_true(time.monotonic() - t0 < 1.5, "leave reflection should be immediate")
+            print(f"   OK: /api/leave reflected on host/remote/public in {int((time.monotonic()-t0)*1000)}ms")
+        # /api/leave 이후 같은 clientId로 다시 입장 → 기존 입장명/입장번호 유지하며 재접속
+        async with WSClient("audience") as aud_c2:
+            rc2 = await aud_c2.rpc("player:join", clientId=cid_c, nickname="나가는사람", team="auto")
+            assert_true(rc2["ok"] and rc2["player"]["name"] == "나가는사람" and rc2["player"].get("drawNumber") == orig_draw,
+                        f"rejoin after leave should keep identity: {rc2}")
+            await host.wait_state(lambda s: s["connectedCount"] == 2 and any(p["id"] == cid_c and p["connected"] for p in s["players"]),
+                                  timeout=3, label="leaver rejoined with same identity")
+            print("   OK: same clientId rejoin restored participant with same name/draw number")
+        # WS 연결 자체가 닫혀도 즉시 반영 (WebSocketDisconnect)
+        await host.wait_state(lambda s: s["connectedCount"] == 1 and any(p["id"] == cid_c and not p["connected"] for p in s["players"]),
+                              timeout=1.5, label="WS disconnect reflected on host immediately")
+        await remote.wait_state(lambda s: s["connectedCount"] == 1, timeout=1.5, label="WS disconnect reflected on remote immediately")
+        # 알 수 없는 clientId는 조용히 ok 처리
+        req = urllib.request.Request(BASE + "/api/leave", data=json.dumps({"clientId": "nobody-xyz"}).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            lr2 = json.loads(resp.read().decode("utf-8"))
+        assert_true(lr2.get("ok") and lr2.get("removed") is False, f"unknown client leave response wrong: {lr2}")
+        print("   OK: WS disconnect reflected immediately on host & remote; unknown /api/leave is a safe no-op")
+
+        # ------------------------------------------------------------ 11. OX 난이도 · 10초 타이머 · 자동 다음 문제
+        print("11) ⭕❌ OX difficulty(하/중/상) · 10s timer · auto-next · final 1~5등 ...")
+        await remote.rpc("game:select", game="ox")
+        await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "idle", label="ox adv idle")
+        await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "idle", label="aud ox adv idle")
+        await remote.rpc("ox:reset_points")
+        hst = await host.wait_state(lambda s: s.get("oxAutoNext") is True and s.get("oxRoundsPlayed") == 0, timeout=2, label="oxAutoNext default ON")
+        assert_true(hst["oxAutoNext"] is True, "oxAutoNext should default ON")
+        deck3 = [
+            {"q": "OX 난이도 하 문제", "answer": "O", "explain": "하 해설", "level": "하"},
+            {"q": "OX 난이도 중 문제", "answer": "X", "explain": "중 해설", "level": "중"},
+            {"q": "OX 난이도 상 문제", "answer": "O", "explain": "상 해설", "level": "상"},
+        ]
+        base_cfg = {"question": deck3[0]["q"], "answer": deck3[0]["answer"], "explain": deck3[0]["explain"],
+                    "category": "🤪 넌센스", "level": "하", "deckPos": 1, "deckTotal": 3, "deck": deck3}
+        r = await remote.rpc("game:start", game="ox", config=base_cfg)
+        assert_true(r["ok"], r)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing", timeout=6, label="ox adv r1 playing")
+        rd = hst["round"]
+        assert_true(rd["duration"] == 10 and abs((rd["endsAt"] - rd["startedAt"]) - 10000) < 50,
+                    f"OX default duration should be 10s: {rd.get('duration')} {rd.get('endsAt') - rd.get('startedAt')}")
+        assert_true(rd["level"] == "하" and rd["deckPos"] == 1 and rd["deckTotal"] == 3 and rd["autoNext"] is True and rd["setComplete"] is False,
+                    f"ox round1 meta wrong: level={rd.get('level')} pos={rd.get('deckPos')} total={rd.get('deckTotal')} autoNext={rd.get('autoNext')} setComplete={rd.get('setComplete')}")
+        await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1 and s["round"].get("level") == "하", timeout=3, label="aud ox adv r1")
+        r = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+        assert_true(r["ok"], r)
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="ox adv r1 ended")
+        rd = hst["round"]
+        assert_true(rd["autoNextAt"] and rd["autoNextAt"] - hst["serverTime"] > 0 and rd["setComplete"] is False,
+                    f"ox autoNextAt should be scheduled after reveal: {rd.get('autoNextAt')} srv={hst['serverTime']}")
+        # 3.5초 뒤 자동으로 다음 문제(2/3)가 카운트다운 → 시작
+        await host.wait_state(lambda s: s["phase"] == "countdown" and s["round"].get("deckPos") == 2, timeout=6, label="ox auto-next countdown deckPos 2")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=6, label="ox auto-next playing deckPos 2")
+        rd = hst["round"]
+        assert_true(rd["question"] == deck3[1]["q"] and rd["answer"] == "X" and rd["explain"] == "중 해설" and rd["level"] == "중",
+                    f"auto-next question wrong: {rd.get('question')} / {rd.get('answer')} / {rd.get('level')}")
+        assert_true(rd["duration"] == 10 and rd["autoNext"] is True, f"auto-next round should keep 10s & autoNext: {rd.get('duration')}")
+        r = await aud.rpc("game:action", action={"type": "choice", "choice": "X"})
+        assert_true(r["ok"], r)
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=3, label="ox adv r2 ended")
+        assert_true(hst["round"]["autoNextAt"] and hst["round"]["setComplete"] is False, "ox r2 should schedule autoNext")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, timeout=11, label="ox auto-next playing deckPos 3")
+        rd = hst["round"]
+        assert_true(rd["question"] == deck3[2]["q"] and rd["level"] == "상" and rd["deckTotal"] == 3, f"auto-next 3rd question wrong: {rd.get('question')}")
+        # 마지막 문제(3/3): 정답 → 공개 → setComplete & 최종 1~5등 요약, 더 이상 자동 넘김 없음
+        r = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+        assert_true(r["ok"], r)
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 3, timeout=3, label="ox adv r3 ended")
+        rd = hst["round"]
+        assert_true(rd["setComplete"] is True and not rd.get("autoNextAt"), f"last question should setComplete without autoNext: {rd.get('setComplete')} {rd.get('autoNextAt')}")
+        assert_true("세트 완료" in rd["summary"] and "OX 최종 1~5등" in rd["summary"] and "1위" in rd["summary"],
+                    f"ox set-complete summary missing final 1~5등: {rd['summary']}")
+        print(f"   OK: 3문제 덱 자동 진행 (10s · 하→중→상) 완주 · 최종 요약: ...{rd['summary'][-64:]}")
+        await asyncio.sleep(4.0)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox", timeout=1, label="ox after complete still")
+        assert_true(hst["phase"] == "ended" and hst["round"].get("deckPos") == 3, f"set should not loop after last question: {hst['phase']} {hst['round'].get('deckPos')}")
+
+        # 자동 넘김 취소: 정답 공개 후 대기 중 game:control cancel_auto → 다음 문제로 넘어가지 않음
+        r = await remote.rpc("game:start", game="ox", config={**base_cfg, "deckTotal": 2, "deck": deck3[:2]})
+        assert_true(r["ok"], r)
+        await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="ox cancel-test playing")
+        await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+        await remote.rpc("game:control", action="finish")
+        await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("autoNextAt"), timeout=3, label="ox cancel-test ended w/ autoNextAt")
+        r = await remote.rpc("game:control", action="cancel_auto")
+        assert_true(r["ok"], f"cancel_auto should be allowed while waiting: {r}")
+        await host.wait_state(lambda s: s["phase"] == "ended" and not s["round"].get("autoNextAt") and s["round"].get("autoNext") is False,
+                              timeout=2, label="ox auto-next cancelled")
+        await asyncio.sleep(4.0)
+        assert_true((await host.wait_state(lambda s: s["activeGame"] == "ox", timeout=1, label="ox after cancel"))["phase"] == "ended",
+                    "cancelled auto-next should not start next question")
+        print("   OK: game:control cancel_auto cancels pending auto-next")
+
+        # 자동 다음 문제 토글 OFF → 새 라운드 autoNext False, 다시 ON
+        r = await remote.rpc("ox:set_auto_next", enabled=False)
+        assert_true(r["ok"] and r.get("oxAutoNext") is False, f"ox:set_auto_next OFF failed: {r}")
+        await host.wait_state(lambda s: s.get("oxAutoNext") is False, timeout=2, label="oxAutoNext OFF broadcast")
+        r = await remote.rpc("game:start", game="ox", config={**base_cfg, "deckTotal": 2, "deck": deck3[:2]})
+        assert_true(r["ok"], r)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="ox autonext-off playing")
+        assert_true(hst["round"]["autoNext"] is False, "autoNext should be False when toggle is OFF")
+        await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="ox autonext-off ended")
+        assert_true(not hst["round"].get("autoNextAt"), "autoNext OFF should not schedule next question")
+        r = await remote.rpc("ox:set_auto_next", enabled=True)
+        assert_true(r["ok"] and r.get("oxAutoNext") is True, f"ox:set_auto_next ON failed: {r}")
+        await host.wait_state(lambda s: s.get("oxAutoNext") is True, timeout=2, label="oxAutoNext ON broadcast")
+        print("   OK: ox:set_auto_next OFF/ON toggle verified")
+
+        # 10초 타이머 종료(타임아웃) 시 자동으로 정답·해설 공개 (+ 커스텀 duration 클램프)
+        r = await remote.rpc("game:start", game="ox", config={"question": "OX 타임아웃 테스트: 정답은 O", "answer": "O", "explain": "타임아웃 해설", "duration": 3})
+        assert_true(r["ok"], r)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing", timeout=6, label="ox timeout playing")
+        assert_true(hst["round"]["duration"] == 3 and hst["round"]["autoNext"] is False, f"custom duration/autoNext wrong: {hst['round'].get('duration')} autoNext={hst['round'].get('autoNext')}")
+        t0 = time.monotonic()
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", timeout=6, label="ox timeout auto reveal")
+        assert_true(hst["round"]["revealed"] is True and "타임아웃 해설" in hst["round"]["summary"], f"timeout should auto-reveal: {hst['round'].get('summary')}")
+        print(f"   OK: timeout auto-revealed after {time.monotonic() - t0:.2f}s (3s duration)")
+
+        # ------------------------------------------------------------ 12. 🔤 초성 퀴즈 — 카테고리·난이도 덱 · 포인트 · 자동 다음 문제
+        print("12) 🔤 Chosung quiz — category/difficulty deck, points (150/120/100/80), auto-next, reset ...")
+        await remote.rpc("game:select", game="chosung")
+        await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", label="cs idle")
+        await aud.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", label="aud cs idle")
+        r = await remote.rpc("chosung:reset_points")
+        assert_true(r["ok"] and all(v == 0 for v in (r.get("chosungPoints") or {}).values()) and r.get("chosungRoundsPlayed") == 0, f"chosung:reset_points failed: {r}")
+        hst = await host.wait_state(lambda s: s.get("chosungAutoNext") is True and s.get("chosungRoundsPlayed") == 0, timeout=2, label="chosung initial state")
+        assert_true(hst["chosungAutoNext"] is True, "chosungAutoNext should default ON")
+        cid_ca = "csa-" + uuid.uuid4().hex[:8]
+        cid_cb = "csb-" + uuid.uuid4().hex[:8]
+        cs_deck = [
+            {"answer": "사자", "chosung": "ㅅㅈ", "hint": "백수의 왕", "level": "하"},
+            {"answer": "호랑이", "chosung": "ㅎㄹㅇ", "hint": "산속의 맹수", "level": "중"},
+        ]
+        async with WSClient("audience") as cs_a, WSClient("audience") as cs_b:
+            assert_true((await cs_a.rpc("player:join", clientId=cid_ca, nickname="초성A", team="auto"))["ok"], "cs_a join failed")
+            assert_true((await cs_b.rpc("player:join", clientId=cid_cb, nickname="초성B", team="auto"))["ok"], "cs_b join failed")
+            await host.wait_state(lambda s: s["connectedCount"] == 3, timeout=3, label="cs 3 players")
+            cs_cfg = {"answer": "사자", "chosung": "ㅅㅈ", "hint": "백수의 왕", "category": "🐾 동물", "level": "하",
+                      "deckPos": 1, "deckTotal": 2, "deck": cs_deck}
+            r = await remote.rpc("game:start", game="chosung", config=cs_cfg)
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing", timeout=6, label="cs r1 playing")
+            rd = hst["round"]
+            assert_true(rd["duration"] == 15 and abs((rd["endsAt"] - rd["startedAt"]) - 15000) < 50, f"chosung default duration should be 15s: {rd.get('duration')}")
+            assert_true(rd["level"] == "하" and rd["deckPos"] == 1 and rd["deckTotal"] == 2 and rd["autoNext"] is True and rd["setComplete"] is False,
+                        f"chosung round1 meta wrong: level={rd.get('level')} pos={rd.get('deckPos')} total={rd.get('deckTotal')} autoNext={rd.get('autoNext')} setComplete={rd.get('setComplete')}")
+            await aud.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 1 and s["round"].get("level") == "하", timeout=3, label="aud cs r1")
+            # 빠른 정답 순: 테스터(1위 +150) → 초성A(2위 +120) / 초성B 오답(0)
+            r1 = await aud.rpc("game:action", action={"type": "submit", "text": "사자"})
+            r2 = await cs_a.rpc("game:action", action={"type": "submit", "text": "사자"})
+            r3 = await cs_b.rpc("game:action", action={"type": "submit", "text": "멍멍"})
+            assert_true(r1["ok"] and r1.get("correct") and r1.get("points") == 150, f"chosung 1st correct should preview +150P: {r1}")
+            assert_true(r2["ok"] and r2.get("correct") and r2.get("points") == 120, f"chosung 2nd correct should preview +120P: {r2}")
+            assert_true(r3["ok"] and r3.get("correct") is False and r3.get("points") == 0, f"chosung wrong should be 0P: {r3}")
+            # 전원 제출 → 자동 정답 공개(800ms)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=4, label="cs r1 auto ended")
+            rd = hst["round"]
+            pa = rd["pointsAwarded"]
+            assert_true(pa.get(client_id) == 150 and pa.get(cid_ca) == 120 and pa.get(cid_cb) == 0, f"chosung r1 points wrong: {pa}")
+            assert_true(hst["chosungPoints"].get(client_id) == 150 and hst["chosungPoints"].get(cid_ca) == 120 and hst["chosungPoints"].get(cid_cb, 0) == 0,
+                        f"chosungPoints map wrong: {hst['chosungPoints']}")
+            assert_true(hst["chosungRoundsPlayed"] == 1, f"chosungRoundsPlayed should be 1: {hst['chosungRoundsPlayed']}")
+            rk = hst["chosungRanking"]
+            assert_true(rk[0]["clientId"] == client_id and rk[0]["points"] == 150 and rk[1]["clientId"] == cid_ca and rk[1]["points"] == 120,
+                        f"chosung ranking wrong: {rk[:3]}")
+            assert_true(rd["autoNextAt"] and rd["setComplete"] is False, "chosung r1 should schedule autoNext")
+            # 자동 다음 문제(2/2) → 카운트다운 후 시작
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=11, label="cs auto-next playing deckPos 2")
+            rd = hst["round"]
+            assert_true(rd["chosung"] == "ㅎㄹㅇ" and rd["hint"] == "산속의 맹수" and rd["level"] == "중" and rd["answer"] == "호랑이",
+                        f"chosung auto-next question wrong: {rd.get('chosung')} {rd.get('hint')} {rd.get('level')}")
+            r = await aud.rpc("game:action", action={"type": "submit", "text": "호랑이"})
+            assert_true(r["ok"] and r.get("correct") and r.get("points") == 150, f"chosung r2 submit wrong: {r}")
+            await remote.rpc("game:control", action="finish")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=4, label="cs r2 ended")
+            rd = hst["round"]
+            assert_true(rd["pointsAwarded"].get(client_id) == 150 and rd["pointsAwarded"].get(cid_ca) == 0, f"chosung r2 points wrong: {rd['pointsAwarded']}")
+            assert_true(hst["chosungPoints"][client_id] == 300 and hst["chosungPoints"].get(cid_ca) == 120, f"chosung accumulation wrong: {hst['chosungPoints']}")
+            assert_true(rd["setComplete"] is True and not rd.get("autoNextAt"), f"chosung last question should setComplete: {rd.get('setComplete')} {rd.get('autoNextAt')}")
+            assert_true("세트 완료" in rd["summary"] and "초성 최종 1~5등" in rd["summary"], f"chosung final summary missing: {rd['summary']}")
+            print(f"   OK: 초성 2문제 덱 자동 진행 · +150/+120/+0P 누적 300P · 최종 요약: ...{rd['summary'][-56:]}")
+            # chosung:set_auto_next OFF/ON (OX 토글과 별개)
+            r = await remote.rpc("chosung:set_auto_next", enabled=False)
+            assert_true(r["ok"] and r.get("chosungAutoNext") is False and r.get("oxAutoNext") is True, f"chosung:set_auto_next OFF failed: {r}")
+            await host.wait_state(lambda s: s.get("chosungAutoNext") is False and s.get("oxAutoNext") is True, timeout=2, label="chosungAutoNext OFF")
+            r = await remote.rpc("chosung:set_auto_next", enabled=True)
+            assert_true(r["ok"] and r.get("chosungAutoNext") is True, f"chosung:set_auto_next ON failed: {r}")
+            # chosung:reset_points 초기화
+            r = await remote.rpc("chosung:reset_points")
+            assert_true(r["ok"] and all(v == 0 for v in (r.get("chosungPoints") or {}).values()) and r.get("chosungRoundsPlayed") == 0, f"chosung:reset_points failed: {r}")
+            await host.wait_state(lambda s: s.get("chosungRoundsPlayed") == 0 and all(v == 0 for v in (s.get("chosungPoints") or {}).values()), label="chosung reset cleared")
+            print("   OK: chosung:set_auto_next OFF/ON + chosung:reset_points cleared")
+            # 단일 문제: 초성 자동 생성(서울→ㅅㅇ) · 타임아웃 자동 공개
+            r = await remote.rpc("game:start", game="chosung", config={"answer": "서울", "hint": "대한민국의 수도", "duration": 3})
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing", timeout=6, label="cs timeout playing")
+            assert_true(hst["round"]["duration"] == 3 and hst["round"]["autoNext"] is False and hst["round"]["chosung"] == "ㅅㅇ",
+                        f"custom chosung wrong: {hst['round'].get('duration')} {hst['round'].get('chosung')} autoNext={hst['round'].get('autoNext')}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended", timeout=6, label="cs timeout auto reveal")
+            assert_true(hst["round"]["revealed"] is True and "서울" in hst["round"]["summary"], f"chosung timeout should reveal: {hst['round'].get('summary')}")
+            # 한 문제 더 정답(+150P) → game:winners:reset 이 초성 포인트도 함께 초기화
+            r = await remote.rpc("game:start", game="chosung", config={"answer": "부산", "hint": "제2의 도시", "duration": 8})
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing", timeout=6, label="cs reset-test playing")
+            r = await aud.rpc("game:action", action={"type": "submit", "text": "부산"})
+            assert_true(r["ok"] and r.get("points") == 150, f"chosung reset-test submit failed: {r}")
+            await remote.rpc("game:control", action="finish")
+            await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s.get("chosungPoints", {}).get(client_id, 0) == 150,
+                                  timeout=4, label="cs reset-test ended")
+            r = await remote.rpc("game:winners:reset")
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s.get("chosungRoundsPlayed") == 0 and all(v == 0 for v in (s.get("chosungPoints") or {}).values()),
+                                  timeout=2, label="winners reset clears chosung points")
+            print("   OK: timeout auto-reveal ( Seoul→ㅅㅇ ), game:winners:reset also clears chosung points")
+        await host.wait_state(lambda s: s["connectedCount"] == 1, timeout=2, label="cs extras disconnected")
+
+        # ------------------------------------------------------------ 13. 1~5등 결과 (럭키 드로우 제외) · 럭키 드로우만 당첨 인원/제외
+        print("13) Top-5 results for non-lucky games · lucky draw keeps winnerCount/excludeWinners ...")
+        r = await remote.rpc("room:config", winnerCount=1, excludeWinners=False)
+        assert_true(r["ok"], r)
+        cid_d = "topa-" + uuid.uuid4().hex[:8]
+        cid_e = "topb-" + uuid.uuid4().hex[:8]
+        async with WSClient("audience") as aud_d, WSClient("audience") as aud_e:
+            assert_true((await aud_d.rpc("player:join", clientId=cid_d, nickname="탑5-A", team="auto"))["ok"], "aud_d join failed")
+            assert_true((await aud_e.rpc("player:join", clientId=cid_e, nickname="탑5-B", team="auto"))["ok"], "aud_e join failed")
+            await host.wait_state(lambda s: s["connectedCount"] == 3, timeout=3, label="top5 3 players")
+            await remote.rpc("game:select", game="clicker")
+            await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "idle", label="clicker top5 idle")
+            r = await remote.rpc("game:start", game="clicker", config={"duration": 8})
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "playing", timeout=6, label="clicker top5 playing")
+            for _ in range(2):
+                await aud.rpc("game:action", action={"type": "click"})
+            for _ in range(4):
+                await aud_d.rpc("game:action", action={"type": "click"})
+            await aud_e.rpc("game:action", action={"type": "click"})
+            await host.wait_state(lambda s: len(s["round"].get("rows") or []) == 3 and s["round"]["rows"][0]["count"] == 4 and s["round"]["rows"][-1]["count"] == 1,
+                                  timeout=3, label="clicker top5 clicks")
+            await remote.rpc("game:control", action="finish")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "ended", timeout=4, label="clicker top5 ended")
+            wins = hst["round"]["winners"]
+            assert_true(len(wins) == 3 and [w["clientId"] for w in wins] == [cid_d, client_id, cid_e] and [w["count"] for w in wins] == [4, 2, 1],
+                        f"non-lucky game should return full Top 5 (3 here), not winnerCount=1: {wins}")
+            assert_true(hst["drawnCount"] == 0 and not hst.get("winnersHistory") and not hst.get("drawnIds"),
+                        f"non-lucky results must not go into prize-draw drawn pool: drawn={hst['drawnCount']} hist={hst.get('winnersHistory')}")
+            # winnerCount=2 & excludeWinners=True 여도 비-럭키 게임은 3명 전원 Top 5 + drawn 풀 미반영
+            await remote.rpc("room:config", winnerCount=2, excludeWinners=True)
+            await host.wait_state(lambda s: s["config"]["winnerCount"] == 2 and s["config"]["excludeWinners"] is True, timeout=2, label="config wc2 exclude on")
+            r = await remote.rpc("game:start", game="clicker", config={"duration": 8})
+            assert_true(r["ok"], r)
+            await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "playing", timeout=6, label="clicker wc2 playing")
+            for _ in range(3):
+                await aud_d.rpc("game:action", action={"type": "click"})
+            await aud.rpc("game:action", action={"type": "click"})
+            await aud_e.rpc("game:action", action={"type": "click"})
+            await remote.rpc("game:control", action="finish")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "ended" and s["round"].get("winners"), timeout=4, label="clicker wc2 ended")
+            assert_true(len(hst["round"]["winners"]) == 3 and hst["drawnCount"] == 0,
+                        f"winnerCount=2 setting should not limit non-lucky results or add to drawn pool: {len(hst['round']['winners'])} drawn={hst['drawnCount']}")
+            # 이제 럭키 드로우: winnerCount=2 → 2명 당첨 + drawn 2명, drawnIds 공개
+            await remote.rpc("game:select", game="lucky")
+            await host.wait_state(lambda s: s["activeGame"] == "lucky" and s["phase"] == "idle", label="lucky idle")
+            r = await remote.rpc("game:start", game="lucky", config={})
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "lucky" and s["phase"] == "playing", timeout=6, label="lucky playing")
+            assert_true(hst["round"]["totalWinners"] == 2, f"lucky should use winnerCount=2: {hst['round'].get('totalWinners')}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "lucky" and s["phase"] == "ended", timeout=20, label="lucky ended 2 winners")
+            assert_true(len(hst["round"]["winners"]) == 2 and hst["drawnCount"] == 2, f"lucky 2 winners wrong: {hst['round'].get('winners')} drawn={hst['drawnCount']}")
+            first_two = {w["clientId"] for w in hst["round"]["winners"]}
+            assert_true(len(hst.get("drawnIds") or []) == 2, f"drawnIds should list 2 lucky winners: {hst.get('drawnIds')}")
+            # 다시 럭키 드로우: winnerCount=1, excludeWinners=True → 이전 당첨자 2명 제외, 후보 1명만
+            await remote.rpc("room:config", winnerCount=1, excludeWinners=True)
+            await host.wait_state(lambda s: s["config"]["winnerCount"] == 1, timeout=2, label="wc1")
+            r = await remote.rpc("game:start", game="lucky", config={})
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "lucky" and s["phase"] == "playing", timeout=6, label="lucky2 playing")
+            cands = [c["id"] for c in (hst["round"].get("candidates") or [])]
+            assert_true(len(cands) == 1 and cands[0] not in first_two, f"lucky excludeWinners should exclude previous 2 winners: {cands} previous={first_two}")
+            await remote.rpc("game:control", action="finish")
+            await host.wait_state(lambda s: s["activeGame"] == "lucky" and s["phase"] == "ended", timeout=4, label="lucky2 ended")
+            print("   OK: non-lucky games show Top 5 regardless of winnerCount & never feed drawn pool; lucky uses winnerCount + excludeWinners")
+        await remote.rpc("room:config", winnerCount=1, excludeWinners=False)
+        await host.wait_state(lambda s: s["connectedCount"] == 1, timeout=2, label="top5 extras disconnected")
 
     print("\n🎉 ALL E2E TESTS PASSED")
 

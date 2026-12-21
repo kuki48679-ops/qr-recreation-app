@@ -31,6 +31,13 @@ DEFAULT_TITLE = "MC 송명인 QR 레크리에이션"
 HOST_PIN = os.environ.get("HOST_PIN", "1234")
 COUNTDOWN_MS = 3000
 MAX_PLAYERS = 500
+# 정답 공개 후 다음 문제로 자동 넘김까지 대기 시간 (OX·초성 공통)
+AUTO_NEXT_DELAY_MS = 3500
+# 럭키 드로우를 제외한 모든 게임의 결과는 1~5등(Top 5)으로 표시
+TOP_RESULTS_N = 5
+# 조용히 끊긴 모바일 연결을 빠르게 정리하기 위한 WebSocket 하트비트 (앱 레벨 ping/pong)
+WS_PING_INTERVAL_S = float(os.environ.get("WS_PING_INTERVAL", "10"))
+WS_PONG_TIMEOUT_S = float(os.environ.get("WS_PONG_TIMEOUT", "5"))
 TEAM_NAMES = {"A": "레드팀", "B": "블루팀"}
 DEMO_NAMES = ["하늘", "바다", "구름", "별빛", "태양", "바람"]
 DEMO_CHATS = ["가자!! 🔥", "레드팀 화이팅!", "블루팀 가즈아!", "두구두구…", "👏👏👏", "와 대박!", "집중 집중…", "10초 간다!", "멍멍! 🐶", "🎉🎉"]
@@ -48,13 +55,13 @@ KOREAN_CHOSUNG = [
 ]
 GAMES = [
     {"key": "clicker", "icon": "⚡", "name": "터치터치", "tag": "스피드", "desc": "10초·30초 또는 원하는 시간 동안 가장 빠르게 연타 배틀!", "color": "#facc15"},
-    {"key": "ox", "icon": "⭕❌", "name": "OX 퀴즈", "tag": "퀴즈", "desc": "호스트가 출제한 문제를 O/X로 맞히고 빠른 정답 보너스까지!", "color": "#38bdf8"},
-    {"key": "chosung", "icon": "🔤", "name": "초성 퀴즈", "tag": "퀴즈", "desc": "초성과 힌트를 보고 선착순으로 정답을 입력!", "color": "#fb923c"},
+    {"key": "ox", "icon": "⭕❌", "name": "OX 퀴즈", "tag": "퀴즈", "desc": "문제를 O/X로 맞히고 빠른 정답 보너스로 OX 포인트를 쌓아요! 탈락 없이 세트 끝까지!", "color": "#38bdf8"},
+    {"key": "chosung", "icon": "🔤", "name": "초성 퀴즈", "tag": "퀴즈", "desc": "카테고리·난이도별 10문제 세트! 빠른 정답으로 초성 포인트를 쌓고 1~5등에 도전!", "color": "#fb923c"},
     {"key": "lucky", "icon": "🎲", "name": "럭키 드로우", "tag": "추첨", "desc": "접속자 중 추첨으로 행운의 주인공을 뽑아요!", "color": "#c084fc"},
     {"key": "balloon", "icon": "🎈", "name": "풍선 터뜨리기", "tag": "협동", "desc": "제한 시간 안에 펌프질! 100% 도달 시 팡! 시간 설정 가능.", "color": "#f472b6"},
     {"key": "reaction", "icon": "⏱️", "name": "눈감고 10초", "tag": "감각", "desc": "타이머가 3초 후 사라져요. 10.00초에 가장 가까운 승리!", "color": "#2dd4bf"},
     {"key": "stroop", "icon": "🎨", "name": "색깔 눈치 게임", "tag": "집중", "desc": "글자의 뜻이 아니라 글자의 색과 같은 버튼을 빠르게!", "color": "#f87171"},
-    {"key": "race", "icon": "🏃", "name": "경품 달리기 추첨", "tag": "추첨", "desc": "참가자들이 트랙을 달려 먼저 결승선을 통과한 1~3등 당첨!", "color": "#4ade80"},
+    {"key": "race", "icon": "🏃", "name": "경품 달리기 추첨", "tag": "추첨", "desc": "참가자들이 트랙을 달려 먼저 결승선을 통과한 1~5등!", "color": "#4ade80"},
     {"key": "dog", "icon": "🐶", "name": "강아지 부르기", "tag": "소리", "desc": "마이크 데시벨로 강아지를 부르거나 버튼 연타로 도전!", "color": "#fbbf24"},
     {"key": "kart", "icon": "🏎️", "name": "팀 카트 레이스", "tag": "팀전", "desc": "좌·우 3레인에서 부스터와 장애물을 피해 결승선까지!", "color": "#60a5fa"},
     {"key": "snowball", "icon": "❄️", "name": "눈싸움", "tag": "타이밍", "desc": "꾹 눌러 충전하고 발사! 움직이는 골든존에 맞히면 슈퍼 눈덩이!", "color": "#a5f3fc"},
@@ -150,6 +157,18 @@ class Hub:
         self.demo_task: Optional[asyncio.Task] = None
         self.demo_last_chat: int = 0
 
+        # ⭕❌ OX 퀴즈 포인트 모드 (탈락 없음 · OX 세션 동안만 누적되는 별도 포인트)
+        self.ox_points: dict[str, int] = {}
+        self.ox_correct_counts: dict[str, int] = {}
+        self.ox_rounds_played: int = 0
+        self.ox_auto_next: bool = True
+
+        # 🔤 초성 퀴즈 포인트 모드 (10문제 세트 · 탈락 없음)
+        self.chosung_points: dict[str, int] = {}
+        self.chosung_correct_counts: dict[str, int] = {}
+        self.chosung_rounds_played: int = 0
+        self.chosung_auto_next: bool = True
+
         self.ui: dict = {
             "stageOnly": False, "qrBig": False, "freeBoard": False,
             "danmakuOn": True, "soundOn": True, "clearDanmakuSeq": 0,
@@ -212,12 +231,22 @@ class Hub:
 
         try:
             while True:
-                raw = await ws.receive_text()
+                try:
+                    raw = await asyncio.wait_for(ws.receive_text(), timeout=WS_PING_INTERVAL_S)
+                except asyncio.TimeoutError:
+                    # 하트비트: 핑을 보내고 짧은 시간 안에 아무 응답(pong 등)이 없으면 끊긴 연결로 간주
+                    await client.send({"type": "ping", "at": now_ms()})
+                    try:
+                        raw = await asyncio.wait_for(ws.receive_text(), timeout=WS_PONG_TIMEOUT_S)
+                    except asyncio.TimeoutError:
+                        break
                 try:
                     msg = json.loads(raw)
                 except Exception:
                     continue
                 if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "pong":
                     continue
                 await self.handle_message(client, msg)
         except WebSocketDisconnect:
@@ -226,6 +255,42 @@ class Hub:
             pass
         finally:
             await self.detach(client)
+
+    def _player_went_offline(self, cid: str) -> None:
+        """참가자가 나가거나 연결이 끊기면 즉시 오프라인으로 표시하고 진행 중 라운드 풀에서도 뺃다."""
+        p = self.players.get(cid)
+        if not p:
+            return
+        p["connected"] = False
+        p["socket"] = None
+        r = self.round
+        if r and self.phase in ("countdown", "playing") and isinstance(r.get("active_ids"), list) and cid in r["active_ids"]:
+            try:
+                r["active_ids"].remove(cid)
+            except ValueError:
+                pass
+            # 산출/진행 중인 OX 포인트 기준은 유지하되 퀴즈 적극 참여 목록에서는 제외
+        self.queue_broadcast()
+
+    async def player_leave(self, cid: str) -> bool:
+        """`/api/leave` 및 `player:leave`용 — /host·/remote·관객 화면에 즉각 반영."""
+        p = self.players.get(cid)
+        if not p:
+            return False
+        was_connected = bool(p.get("connected"))
+        sock = self.player_sockets.pop(cid, None)
+        if sock is not None:
+            if sock.client_id == cid:
+                sock.client_id = None
+            sock.alive = False
+            self.clients.discard(sock)
+            self.audiences.discard(sock)
+            try:
+                await sock.ws.close(code=1000)
+            except Exception:
+                pass
+        self._player_went_offline(cid)
+        return was_connected
 
     async def detach(self, client: Client) -> None:
         client.alive = False
@@ -237,11 +302,7 @@ class Hub:
         if cid:
             if self.player_sockets.get(cid) is client:
                 self.player_sockets.pop(cid, None)
-                p = self.players.get(cid)
-                if p:
-                    p["connected"] = False
-                    p["socket"] = None
-                    self.queue_broadcast()
+                self._player_went_offline(cid)
             client.client_id = None
 
     async def handle_message(self, client: Client, msg: dict) -> None:
@@ -278,6 +339,14 @@ class Hub:
                 result = await self.on_action(client, msg)
             elif typ == "game:winners:reset":
                 result = self.on_reset_winners(client)
+            elif typ == "ox:reset_points":
+                result = self.on_ox_reset_points(client)
+            elif typ == "ox:set_auto_next":
+                result = self.on_set_auto_next(client, msg, "ox")
+            elif typ == "chosung:reset_points":
+                result = self.on_chosung_reset_points(client)
+            elif typ == "chosung:set_auto_next":
+                result = self.on_set_auto_next(client, msg, "chosung")
             elif typ == "demo:set":
                 result = await self.on_demo(client, msg)
             elif typ == "host:sync":
@@ -301,10 +370,42 @@ class Hub:
             "connected": p["connected"],
             "drawNumber": p.get("draw_number", 0),
             "demo": bool(p.get("demo")),
+            "oxPoints": int(self.ox_points.get(p["client_id"], 0)),
+            "chosungPoints": int(self.chosung_points.get(p["client_id"], 0)),
         }
 
     def connected_ids(self) -> list[str]:
         return [cid for cid, p in self.players.items() if p["connected"]]
+
+    def ox_points_map(self) -> dict[str, int]:
+        return {cid: int(self.ox_points.get(cid, 0)) for cid in self.players}
+
+    def _points_ranking(self, pts_map: dict[str, int], correct_map: dict[str, int]) -> list[dict]:
+        rows = []
+        for cid, p in self.players.items():
+            rows.append({
+                "clientId": cid, "name": p["name"], "team": p["team"],
+                "demo": bool(p.get("demo")),
+                "points": int(pts_map.get(cid, 0)),
+                "correct": int(correct_map.get(cid, 0)),
+                "_joined": int(p.get("joined_at", 0) or 0),
+            })
+        rows.sort(key=lambda x: (-x["points"], -x["correct"], x["_joined"], x["clientId"]))
+        for i, row in enumerate(rows):
+            row.pop("_joined", None)
+            row["rank"] = i + 1
+        return rows
+
+    def ox_ranking(self) -> list[dict]:
+        """OX 퀴즈 세션 포인트 순위 (1~5등 표시 및 내 순위용). 다른 게임과 완전히 분리된 OX 전용 포인트."""
+        return self._points_ranking(self.ox_points, self.ox_correct_counts)
+
+    def chosung_points_map(self) -> dict[str, int]:
+        return {cid: int(self.chosung_points.get(cid, 0)) for cid in self.players}
+
+    def chosung_ranking(self) -> list[dict]:
+        """초성 퀴즈 세션 포인트 순위 (OX 와도 분리된 초성 전용 포인트)."""
+        return self._points_ranking(self.chosung_points, self.chosung_correct_counts)
 
     def base_state(self, now: int) -> dict:
         connected = sum(1 for p in self.players.values() if p["connected"])
@@ -323,7 +424,16 @@ class Hub:
             "serverTime": now,
             "players": [self.public_player(p) for p in self.players.values()],
             "drawnCount": len(self.drawn),
+            "drawnIds": [cid for cid in self.players if cid in self.drawn],
             "demoEnabled": self.demo_enabled,
+            "oxPoints": self.ox_points_map(),
+            "oxRanking": self.ox_ranking(),
+            "oxRoundsPlayed": self.ox_rounds_played,
+            "oxAutoNext": bool(self.ox_auto_next),
+            "chosungPoints": self.chosung_points_map(),
+            "chosungRanking": self.chosung_ranking(),
+            "chosungRoundsPlayed": self.chosung_rounds_played,
+            "chosungAutoNext": bool(self.chosung_auto_next),
         }
 
     def state_round(self, now: int, host: bool) -> Optional[dict]:
@@ -389,6 +499,7 @@ class Hub:
             if key == "ox":
                 answers = r.get("answers", {})
                 ans = r.get("answer")
+                pts = r.get("points_awarded", {}) or {}
                 cids = pool(answers.keys())
                 correct_ids = sorted(
                     [cid for cid in cids if cid in answers and answers[cid].get("choice") == ans],
@@ -401,19 +512,21 @@ class Hub:
                 none_ids = sorted([cid for cid in cids if cid not in answers], key=lambda cid: (joined(cid), cid))
                 rows = []
                 for i, cid in enumerate(correct_ids + wrong_ids + none_ids):
+                    gain = int(pts.get(cid, 0))
                     if cid in correct_ids:
                         ch = answers[cid].get("choice")
                         order_no = correct_ids.index(cid) + 1
-                        rows.append(make_row(cid, i + 1, f"정답 · {ch} · {order_no}번째 정답", choice=ch, correct=True, order=order_no))
+                        rows.append(make_row(cid, i + 1, f"정답 · {ch} · {order_no}번째 정답 · +{gain}P", choice=ch, correct=True, order=order_no, points=gain))
                     elif cid in answers:
                         ch = answers[cid].get("choice")
-                        rows.append(make_row(cid, i + 1, f"오답 · {ch}", choice=ch, correct=False))
+                        rows.append(make_row(cid, i + 1, f"오답 · {ch} · +0P", choice=ch, correct=False, points=0))
                     else:
-                        rows.append(make_row(cid, i + 1, "미응답", choice=None, correct=None))
+                        rows.append(make_row(cid, i + 1, "미응답 · +0P", choice=None, correct=None, points=0))
                 return rows
 
             if key == "chosung":
                 subs = r.get("submissions", {})
+                pts = r.get("points_awarded", {}) or {}
                 cids = pool(subs.keys())
                 correct_order = [cid for cid in r.get("correct_order", []) if cid in cids]
                 wrong_ids = sorted(
@@ -423,13 +536,14 @@ class Hub:
                 none_ids = sorted([cid for cid in cids if cid not in subs], key=lambda cid: (joined(cid), cid))
                 rows = []
                 for i, cid in enumerate(correct_order + wrong_ids + none_ids):
+                    gain = int(pts.get(cid, 0))
                     if cid in correct_order:
                         order_no = correct_order.index(cid) + 1
-                        rows.append(make_row(cid, i + 1, f"정답 · {order_no}번째 정답", correct=True, order=order_no, submitted=True))
+                        rows.append(make_row(cid, i + 1, f"정답 · {order_no}번째 정답 · +{gain}P", correct=True, order=order_no, submitted=True, points=gain))
                     elif cid in subs:
-                        rows.append(make_row(cid, i + 1, f"오답 · {str(subs[cid].get('text', ''))[:18]}", correct=False, submitted=True))
+                        rows.append(make_row(cid, i + 1, f"오답 · {str(subs[cid].get('text', ''))[:18]} · +0P", correct=False, submitted=True, points=0))
                     else:
-                        rows.append(make_row(cid, i + 1, "미제출", correct=None, submitted=False))
+                        rows.append(make_row(cid, i + 1, "미제출 · +0P", correct=None, submitted=False, points=0))
                 return rows
 
             if key == "balloon":
@@ -580,8 +694,13 @@ class Hub:
             counts = {"O": 0, "X": 0}
             for ans in r["answers"].values():
                 counts[ans["choice"]] = counts.get(ans["choice"], 0) + 1
+            awarded_pts = r.get("points_awarded", {}) or {}
             answers = {
-                cid: {"choice": a["choice"], "correct": (a["choice"] == r["answer"]) if r["revealed"] else None}
+                cid: {
+                    "choice": a["choice"],
+                    "correct": (a["choice"] == r["answer"]) if r["revealed"] else None,
+                    **({"points": int(awarded_pts.get(cid, 0))} if r["revealed"] else {}),
+                }
                 for cid, a in r["answers"].items()
             }
             return {
@@ -589,22 +708,45 @@ class Hub:
                 "answer": r["answer"] if (r["revealed"] or host) else None,
                 "explain": r.get("explain", "") if (r["revealed"] or host) else None,
                 "category": r.get("category", ""),
+                "level": r.get("level", ""),
                 "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "duration": r.get("duration", 10),
                 "startedAt": r["started_at"], "endsAt": r["ends_at"],
                 "revealed": r["revealed"], "counts": counts, "answers": answers,
                 "answeredCount": len(r["answers"]),
+                "pointsAwarded": ({cid: int(v) for cid, v in awarded_pts.items()} if r["revealed"] else {}),
+                "maxQuestionPoints": 150,
+                "autoNext": bool(r.get("auto_next")),
+                "autoNextAt": (r.get("auto_next_at") if (r["revealed"] and r.get("auto_next_at")) else None),
+                "setComplete": bool(r.get("set_complete")),
+                "oxPoints": self.ox_points_map(),
+                "oxRanking": self.ox_ranking()[:10],
+                "oxRoundsPlayed": self.ox_rounds_played,
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             }
         if key == "chosung":
+            c_pts = r.get("points_awarded", {}) or {}
             return {
                 "key": key, "chosung": r["chosung"], "hint": r["hint"],
                 "answer": r["answer"] if (r["revealed"] or host) else None,
+                "category": r.get("category", ""),
+                "level": r.get("level", ""),
+                "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "duration": r.get("duration", 15),
                 "startedAt": r["started_at"], "endsAt": r["ends_at"],
                 "revealed": r["revealed"],
                 "submittedCount": len(r["submissions"]),
                 "correctCount": len(r["correct_order"]),
                 "submissions": r["submissions"] if host else {},
                 "submittedIds": [cid for cid in r["submissions"] if cid in self.players],
+                "pointsAwarded": ({cid: int(v) for cid, v in c_pts.items()} if r["revealed"] else {}),
+                "maxQuestionPoints": 150,
+                "autoNext": bool(r.get("auto_next")),
+                "autoNextAt": (r.get("auto_next_at") if (r["revealed"] and r.get("auto_next_at")) else None),
+                "setComplete": bool(r.get("set_complete")),
+                "chosungPoints": self.chosung_points_map(),
+                "chosungRanking": self.chosung_ranking()[:10],
+                "chosungRoundsPlayed": self.chosung_rounds_played,
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             }
         if key == "lucky":
@@ -1072,8 +1214,60 @@ class Hub:
             return err
         self.drawn.clear()
         self.winners_history.clear()
+        self.ox_points.clear()
+        self.ox_correct_counts.clear()
+        self.ox_rounds_played = 0
+        self.chosung_points.clear()
+        self.chosung_correct_counts.clear()
+        self.chosung_rounds_played = 0
         self.queue_broadcast()
-        return {"ok": True, "message": "당첨자 목록을 초기화했어요."}
+        return {"ok": True, "message": "당첨자 목록과 OX·초성 포인트를 모두 초기화했어요.",
+                "oxPoints": self.ox_points_map(), "oxRanking": self.ox_ranking(), "oxRoundsPlayed": 0,
+                "chosungPoints": self.chosung_points_map(), "chosungRanking": self.chosung_ranking(), "chosungRoundsPlayed": 0}
+
+    def on_ox_reset_points(self, client: Client) -> dict:
+        err = self.require_host(client)
+        if err:
+            return err
+        self.ox_points.clear()
+        self.ox_correct_counts.clear()
+        self.ox_rounds_played = 0
+        self.queue_broadcast()
+        return {"ok": True, "message": "🔄 OX 포인트를 초기화했어요! 새 OX 세트를 시작할 수 있어요.",
+                "oxPoints": self.ox_points_map(), "oxRanking": self.ox_ranking(), "oxRoundsPlayed": 0}
+
+    def on_chosung_reset_points(self, client: Client) -> dict:
+        err = self.require_host(client)
+        if err:
+            return err
+        self.chosung_points.clear()
+        self.chosung_correct_counts.clear()
+        self.chosung_rounds_played = 0
+        self.queue_broadcast()
+        return {"ok": True, "message": "🔄 초성 포인트를 초기화했어요! 새 초성 세트를 시작할 수 있어요.",
+                "chosungPoints": self.chosung_points_map(), "chosungRanking": self.chosung_ranking(), "chosungRoundsPlayed": 0}
+
+    def on_set_auto_next(self, client: Client, msg: dict, game: str) -> dict:
+        err = self.require_host(client)
+        if err:
+            return err
+        enabled = bool(msg.get("enabled", msg.get("autoNext")))
+        if game == "ox":
+            self.ox_auto_next = enabled
+        else:
+            self.chosung_auto_next = enabled
+        # 진행 중이던 라운드가 정답 공개 후 자동 넘김 대기 중이면 즉시 취소
+        r = self.round
+        if not enabled and r and r.get("key") == game:
+            self.cancel_timer("autonext")
+            if r.get("auto_next_at"):
+                r["auto_next_at"] = None
+            r["auto_next"] = False
+        self.queue_broadcast()
+        name = "OX" if game == "ox" else "초성"
+        return {"ok": True, "autoNext": enabled,
+                "oxAutoNext": bool(self.ox_auto_next), "chosungAutoNext": bool(self.chosung_auto_next),
+                "message": (f"⏭️ {name} 자동 다음 문제 ON" if enabled else f"⏹ {name} 자동 다음 문제 OFF")}
 
     # ------------------------------------------------------------------ demo mode (virtual participants)
     async def on_demo(self, client: Client, msg: dict) -> dict:
@@ -1117,6 +1311,10 @@ class Hub:
             self.seen_clients.discard(cid)
             self.drawn.discard(cid)
             self.player_sockets.pop(cid, None)
+            self.ox_points.pop(cid, None)
+            self.ox_correct_counts.pop(cid, None)
+            self.chosung_points.pop(cid, None)
+            self.chosung_correct_counts.pop(cid, None)
         if demo_ids:
             self.winners_history = [w for w in self.winners_history if w.get("clientId") not in demo_ids]
             self.board_messages = [m for m in self.board_messages if m.get("clientId") not in demo_ids]
@@ -1193,7 +1391,7 @@ class Hub:
                         self.set_timer("main", 650, lambda rr=r: self.reveal_ox(rr))
 
         elif key == "chosung":
-            wc_new = self.config["winner_count"]
+            wc_new = TOP_RESULTS_N
             for i, cid in enumerate(demo_ids):
                 if cid in r["submissions"]:
                     continue
@@ -1208,9 +1406,10 @@ class Hub:
                     r["submissions"][cid] = {"text": text, "correct": correct, "at": now}
                     if correct:
                         r["correct_order"].append(cid)
-                        if len(r["correct_order"]) == wc_new:
-                            self.set_timer("main", 800, lambda rr=r: self.finish_chosung(rr))
                     changed = True
+            active = [a for a in r.get("active_ids", []) if a in self.players]
+            if active and all(a in r["submissions"] for a in active):
+                self.set_timer("main", 800, lambda rr=r: self.finish_chosung(rr))
 
         elif key == "balloon":
             for cid in demo_ids:
@@ -1446,6 +1645,44 @@ class Hub:
             return ((-values.get(cid, 0) if desc else values.get(cid, 0)), jt, cid)
         return sorted([cid for cid in values if cid in self.players], key=key)
 
+    @staticmethod
+    def _clean_ox_deck(raw: Any) -> list[dict]:
+        out: list[dict] = []
+        if isinstance(raw, list):
+            for item in raw[:30]:
+                if not isinstance(item, dict):
+                    continue
+                dq = clean_text(item.get("q"), 200)
+                da = str(item.get("answer", "")).upper()
+                if not dq or da not in ("O", "X"):
+                    continue
+                dlv = clean_text(item.get("level"), 8)
+                out.append({
+                    "q": dq, "answer": da,
+                    "explain": clean_text(item.get("explain"), 160),
+                    "level": dlv if dlv in ("하", "중", "상") else "",
+                })
+        return out
+
+    @staticmethod
+    def _clean_chosung_deck(raw: Any) -> list[dict]:
+        out: list[dict] = []
+        if isinstance(raw, list):
+            for item in raw[:30]:
+                if not isinstance(item, dict):
+                    continue
+                ans = clean_text(item.get("answer"), 40)
+                if not ans:
+                    continue
+                cs = clean_text(item.get("chosung"), 30) or to_chosung(ans)
+                dlv = clean_text(item.get("level"), 8)
+                out.append({
+                    "answer": ans, "chosung": cs,
+                    "hint": clean_text(item.get("hint"), 90),
+                    "level": dlv if dlv in ("하", "중", "상") else "",
+                })
+        return out
+
     # ------------------------------------------------------------------ game start
     async def on_start(self, client: Client, msg: dict) -> dict:
         err = self.require_host(client)
@@ -1495,6 +1732,14 @@ class Hub:
                 return {"ok": False, "message": "정답(O 또는 X)을 선택해 주세요."}
             explain = clean_text(cfg.get("explain"), 160)
             category = clean_text(cfg.get("category"), 40)
+            level = clean_text(cfg.get("level"), 8)
+            if level not in ("하", "중", "상"):
+                level = ""
+            try:
+                duration = int(cfg.get("duration", 10))
+            except Exception:
+                duration = 10
+            duration = int(clamp(duration, 3, 120))
             try:
                 deck_pos = int(cfg.get("deckPos") or 0)
             except Exception:
@@ -1503,11 +1748,19 @@ class Hub:
                 deck_total = int(cfg.get("deckTotal") or 0)
             except Exception:
                 deck_total = 0
-            duration = 15
+            clean_deck = self._clean_ox_deck(cfg.get("deck"))
+            if clean_deck and deck_total <= 0:
+                deck_total = len(clean_deck)
+            if clean_deck and not (1 <= deck_pos <= len(clean_deck)):
+                match_idx = next((i for i, it in enumerate(clean_deck) if it["q"] == question and it["answer"] == answer), -1)
+                deck_pos = (match_idx + 1) if match_idx >= 0 else 1
             r = {
                 "key": "ox", "question": question, "answer": answer,
-                "explain": explain, "category": category,
+                "explain": explain, "category": category, "level": level,
                 "deck_pos": deck_pos, "deck_total": deck_total,
+                "deck": clean_deck, "duration": duration,
+                "auto_next": bool(self.ox_auto_next) if len(clean_deck) > 1 else False,
+                "auto_next_at": None, "set_complete": False,
                 "started_at": now, "ends_at": now + duration * 1000,
                 "revealed": False, "answers": {}, "active_ids": active_ids, "winners": [],
             }
@@ -1525,9 +1778,36 @@ class Hub:
                 return {"ok": False, "message": "퀴즈 정답을 입력해 주세요."}
             if not chosung:
                 return {"ok": False, "message": "초성을 입력하거나 한글 정답을 입력해 주세요."}
-            duration = 20
+            category = clean_text(cfg.get("category"), 40)
+            level = clean_text(cfg.get("level"), 8)
+            if level not in ("하", "중", "상"):
+                level = ""
+            try:
+                duration = int(cfg.get("duration", 15))
+            except Exception:
+                duration = 15
+            duration = int(clamp(duration, 3, 120))
+            try:
+                deck_pos = int(cfg.get("deckPos") or 0)
+            except Exception:
+                deck_pos = 0
+            try:
+                deck_total = int(cfg.get("deckTotal") or 0)
+            except Exception:
+                deck_total = 0
+            clean_deck = self._clean_chosung_deck(cfg.get("deck"))
+            if clean_deck and deck_total <= 0:
+                deck_total = len(clean_deck)
+            if clean_deck and not (1 <= deck_pos <= len(clean_deck)):
+                match_idx = next((i for i, it in enumerate(clean_deck) if it["answer"] == answer), -1)
+                deck_pos = (match_idx + 1) if match_idx >= 0 else 1
             r = {
                 "key": "chosung", "answer": answer, "hint": hint, "chosung": chosung,
+                "category": category, "level": level,
+                "deck_pos": deck_pos, "deck_total": deck_total,
+                "deck": clean_deck, "duration": duration,
+                "auto_next": bool(self.chosung_auto_next) if len(clean_deck) > 1 else False,
+                "auto_next_at": None, "set_complete": False, "points_awarded": {},
                 "started_at": now, "ends_at": now + duration * 1000,
                 "revealed": False, "correct_order": [], "submissions": {},
                 "active_ids": active_ids, "winners": [],
@@ -1623,13 +1903,12 @@ class Hub:
             return {"ok": True}
 
         if game == "race":
-            cands = [p for p in self.eligible_connected()]
+            cands = [p for p in self.players.values() if p["connected"]]
             if not cands:
-                msg = "달리기 추첨 가능한 참여자가 없어요. '이미 뽑힌 사람 제외'를 끄거나 당첨자 목록을 초기화해 주세요." if self.config["exclude_winners"] else "접속 중인 참여자가 없어요."
-                return {"ok": False, "message": msg}
+                return {"ok": False, "message": "접속 중인 참여자가 없어요."}
             shuffled = shuffle(cands)
-            win_players = shuffled[: min(wc, len(shuffled))]
-            rest_players = shuffled[min(wc, len(shuffled)):]
+            win_players = shuffled[: min(TOP_RESULTS_N, len(shuffled))]
+            rest_players = shuffled[min(TOP_RESULTS_N, len(shuffled)):]
             racers = []
             winners_count = len(win_players)
             for i, p in enumerate(win_players):
@@ -1753,55 +2032,183 @@ class Hub:
             return
         order = self.ranked_players(counts)
         entries = []
-        for i, cid in enumerate(order[: self.config["winner_count"]]):
+        for i, cid in enumerate(order[: TOP_RESULTS_N]):
             entries.append({"client_id": cid, "count": counts[cid]})
-        self.award(r, entries)
+        self.award(r, entries, track_drawn=False)
         self.begin_finish(r, "⚡ 터치터치 종료! 손가락이 가장 빠른 참가자를 확인하세요!")
         asyncio.create_task(self.emit_sfx("win"))
 
     # ================================================================== GAME: OX
+    def _ox_auto_advance(self, r: dict, nxt: dict, idx: int) -> None:
+        if self.round is not r or self.active_game != "ox":
+            return
+        total = int(r.get("deck_total") or len(r.get("deck") or []))
+        cfg = {
+            "question": nxt.get("q", ""), "answer": nxt.get("answer", "O"),
+            "explain": nxt.get("explain", ""), "level": nxt.get("level", ""),
+            "category": r.get("category", ""),
+            "deckPos": idx + 1, "deckTotal": total,
+            "duration": r.get("duration", 10),
+            "deck": r.get("deck") or [],
+        }
+        res = self.start_game("ox", cfg)
+        if not res.get("ok"):
+            self.queue_broadcast()
+
     def reveal_ox(self, r: dict) -> None:
         if self.round is not r or self.phase != "playing" or r["revealed"]:
             return
         r["revealed"] = True
         correct = [(cid, a) for cid, a in r["answers"].items() if a["choice"] == r["answer"] and cid in self.players]
-        correct.sort(key=lambda item: (item[1]["at"], item[0]))
+        correct.sort(key=lambda item: item[1]["at"])  # stable: 같은 ms 동시 도착이면 먼저 처리(도착)된 순서 유지
         entries = []
-        for cid, a in correct[: self.config["winner_count"]]:
+        for cid, a in correct[: TOP_RESULTS_N]:
             entries.append({
                 "client_id": cid, "choice": a["choice"], "correct": True,
             })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         r["correct_count"] = len(correct)
+
+        # ⭕❌ OX 포인트 모드 (탈락 없음): 정답자 전원에게 기본 100P + 빠른 정답 보너스 최대 50P.
+        # 오답·미응답은 0P이며, 다음 문제에도 그대로 참여할 수 있습니다.
+        duration_ms = max(1, int(r["ends_at"] - r["started_at"]))
+        candidates = [cid for cid in r.get("active_ids", []) if cid in self.players]
+        for cid in r["answers"]:
+            if cid in self.players and cid not in candidates:
+                candidates.append(cid)
+        points_awarded: dict[str, int] = {}
+        for cid in candidates:
+            a = r["answers"].get(cid)
+            gain = 0
+            if a and a["choice"] == r["answer"]:
+                elapsed = clamp(float(a["at"] - r["started_at"]), 0.0, float(duration_ms))
+                speed_bonus = int(round(50 * max(0.0, 1.0 - elapsed / duration_ms)))
+                gain = 100 + speed_bonus
+                self.ox_points[cid] = int(self.ox_points.get(cid, 0)) + gain
+                self.ox_correct_counts[cid] = int(self.ox_correct_counts.get(cid, 0)) + 1
+            points_awarded[cid] = gain
+        r["points_awarded"] = points_awarded
+        self.ox_rounds_played += 1
+        top_gain = max(points_awarded.values(), default=0)
+
         if not correct:
-            summary = f"정답은 {r['answer']}! 아쉽게도 정답자가 없어요."
+            summary = f"정답은 {r['answer']}! 아쉽게도 정답자가 없어요. 다음 문제에서 만회해요! 💪"
         elif awarded:
-            summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 가장 빠른 정답자 {awarded[0]['name']}님 당첨!"
+            summary = (f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 이번 문제 최고 +{top_gain}P"
+                       f" · 가장 빠른 정답자 {awarded[0]['name']}님 1등!")
         else:
-            summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명"
+            summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 이번 문제 최고 +{top_gain}P"
         explain = r.get("explain") or ""
         if explain:
             summary = f"{summary} · 💡 {explain}"
+
+        # ⏭️ 자동 다음 문제: 덱에 다음 문제가 있으면 3.5초 뒤 자동으로 이어서 출제, 마지막 문제면 최종 1~5등 요약
+        deck = r.get("deck") or []
+        nxt = None
+        next_idx = -1
+        if r.get("auto_next") and deck:
+            cur_idx = int(r.get("deck_pos") or 1) - 1
+            if 0 <= cur_idx + 1 < len(deck):
+                nxt = deck[cur_idx + 1]
+                next_idx = cur_idx + 1
+        set_complete = bool(r.get("auto_next") and deck and nxt is None)
+        if set_complete:
+            top5 = [row for row in self.ox_ranking()[:5] if row["points"] > 0]
+            total_q = r.get("deck_total") or len(deck)
+            if top5:
+                final_txt = " · ".join(f"{i + 1}위 {row['name']}({row['points']}P)" for i, row in enumerate(top5))
+                summary += f" · 🏁 {total_q}문제 세트 완료! 🏆 OX 최종 1~5등: {final_txt}"
+            else:
+                summary += f" · 🏁 {total_q}문제 세트 완료!"
         self.begin_finish(r, summary)
+        if nxt is not None:
+            r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
+            self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=next_idx: self._ox_auto_advance(rr, nn, ii))
+        elif set_complete:
+            r["set_complete"] = True
         asyncio.create_task(self.emit_sfx("win" if correct else "buzz"))
 
     # ================================================================== GAME: CHOSUNG
+    def _chosung_auto_advance(self, r: dict, nxt: dict, idx: int) -> None:
+        if self.round is not r or self.active_game != "chosung":
+            return
+        total = int(r.get("deck_total") or len(r.get("deck") or []))
+        ans = nxt.get("answer", "")
+        cfg = {
+            "answer": ans, "chosung": nxt.get("chosung", "") or to_chosung(ans),
+            "hint": nxt.get("hint", ""), "level": nxt.get("level", ""),
+            "category": r.get("category", ""),
+            "deckPos": idx + 1, "deckTotal": total,
+            "duration": r.get("duration", 15),
+            "deck": r.get("deck") or [],
+        }
+        res = self.start_game("chosung", cfg)
+        if not res.get("ok"):
+            self.queue_broadcast()
+
     def finish_chosung(self, r: dict) -> None:
         if self.round is not r or self.phase != "playing":
             return
         r["revealed"] = True
-        order = r["correct_order"][: self.config["winner_count"]]
-        entries = []
-        for i, cid in enumerate(order):
-            if cid in self.players:
-                entries.append({"client_id": cid})
-        self.award(r, entries)
-        if entries:
-            summary = f"정답은 '{r['answer']}'! 선착순 {len(entries)}명 당첨! 🎉"
+        ordered_correct = sorted(
+            [cid for cid in r.get("correct_order", []) if cid in self.players],
+            key=lambda cid: r["submissions"].get(cid, {}).get("at", 10**18),
+        )  # stable: 같은 ms 동시 제출이면 correct_order(도착) 순서 유지
+        r["correct_order"] = ordered_correct
+        r["correct_count"] = len(ordered_correct)
+        order = ordered_correct[: TOP_RESULTS_N]
+        entries = [{"client_id": cid} for cid in order if cid in self.players]
+        awarded = self.award(r, entries, track_drawn=False)
+
+        # 🔤 초성 포인트 모드: 빠른 정답 순으로 1위 +150P, 2위 +120P, 3위 +100P, 그 외 정답 +80P (오답/미제출 0P)
+        candidates = [cid for cid in r.get("active_ids", []) if cid in self.players]
+        for cid in r["submissions"]:
+            if cid in self.players and cid not in candidates:
+                candidates.append(cid)
+        points_awarded: dict[str, int] = {cid: 0 for cid in candidates}
+        speed_table = [150, 120, 100]
+        for rank_idx, cid in enumerate(ordered_correct):
+            gain = speed_table[rank_idx] if rank_idx < len(speed_table) else 80
+            points_awarded[cid] = gain
+            self.chosung_points[cid] = int(self.chosung_points.get(cid, 0)) + gain
+            self.chosung_correct_counts[cid] = int(self.chosung_correct_counts.get(cid, 0)) + 1
+        r["points_awarded"] = points_awarded
+        self.chosung_rounds_played += 1
+        top_gain = max(points_awarded.values(), default=0)
+        if ordered_correct:
+            summary = f"정답은 '{r['answer']}'! 정답자 {len(ordered_correct)}명 · 이번 문제 최고 +{top_gain}P"
+            if awarded:
+                summary += f" · 가장 빠른 정답자 {awarded[0]['name']}님 1등!"
         else:
-            summary = f"정답은 '{r['answer']}'! 아쉽게도 선착순 정답자가 없어요."
+            summary = f"정답은 '{r['answer']}'! 아쉽게도 정답자가 없어요. 다음 문제에서 만회해요! 💪"
+        if r.get("hint"):
+            summary += f" · 💡 {r['hint']}"
+
+        # ⏭️ 자동 다음 문제 (OX 와 동일)
+        deck = r.get("deck") or []
+        nxt = None
+        next_idx = -1
+        if r.get("auto_next") and deck:
+            cur_idx = int(r.get("deck_pos") or 1) - 1
+            if 0 <= cur_idx + 1 < len(deck):
+                nxt = deck[cur_idx + 1]
+                next_idx = cur_idx + 1
+        set_complete = bool(r.get("auto_next") and deck and nxt is None)
+        if set_complete:
+            top5 = [row for row in self.chosung_ranking()[:5] if row["points"] > 0]
+            total_q = r.get("deck_total") or len(deck)
+            if top5:
+                final_txt = " · ".join(f"{i + 1}위 {row['name']}({row['points']}P)" for i, row in enumerate(top5))
+                summary += f" · 🏁 {total_q}문제 세트 완료! 🏆 초성 최종 1~5등: {final_txt}"
+            else:
+                summary += f" · 🏁 {total_q}문제 세트 완료!"
         self.begin_finish(r, summary)
-        asyncio.create_task(self.emit_sfx("win" if entries else "buzz"))
+        if nxt is not None:
+            r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
+            self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=next_idx: self._chosung_auto_advance(rr, nn, ii))
+        elif set_complete:
+            r["set_complete"] = True
+        asyncio.create_task(self.emit_sfx("win" if ordered_correct else "buzz"))
 
     # ================================================================== GAME: LUCKY
     def finish_lucky(self, r: dict) -> None:
@@ -1816,7 +2223,7 @@ class Hub:
                     "client_id": cid,
                     "drawNumber": rec.get("drawNumber"),
                 })
-        self.award(r, entries)
+        self.award(r, entries)  # 🎲 럭키 드로우 당첨자만 drawn(이미 뽑힌 사람 제외) 풀에 기록
         names = ", ".join(w["name"] for w in r.get("winners", []))
         self.begin_finish(r, f"🎉 럭키 드로우 당첨! {names}" if names else "당첨자가 없어요.")
         asyncio.create_task(self.emit_sfx("win"))
@@ -1871,7 +2278,7 @@ class Hub:
             r["winning_team"] = win_team
             members = [cid for cid, p in self.players.items() if p["connected"] and p["team"] == win_team]
             entries = [{"client_id": cid} for cid in members]
-            self.award(r, entries)
+            self.award(r, entries, track_drawn=False)
             if reason == "pop":
                 summary = f"💥 팡! {r.get('popped_by_name') or TEAM_NAMES[win_team]}님이 풍선을 터뜨렸어요! {TEAM_NAMES[win_team]} 우승!"
             else:
@@ -1889,13 +2296,13 @@ class Hub:
             return
         order = self.ranked_players(pumps)
         entries = []
-        for i, cid in enumerate(order[: self.config["winner_count"]]):
+        for i, cid in enumerate(order[: TOP_RESULTS_N]):
             entries.append({"client_id": cid, "pumps": pumps.get(cid, 0)})
-        self.award(r, entries)
+        self.award(r, entries, track_drawn=False)
         if reason == "pop":
             summary = f"💥 팡! {r.get('popped_by_name') or '참가자'}님이 풍선을 터뜨렸어요! 최종 압력 100%"
         else:
-            summary = f"⏰ {r['duration']}초 종료! 최종 압력 {pressure:.0f}% · 가장 많이 펌프질한 참가자 당첨!"
+            summary = f"⏰ {r['duration']}초 종료! 최종 압력 {pressure:.0f}% · 가장 많이 펌프질한 참가자가 1등!"
         self.begin_finish(r, summary)
         asyncio.create_task(self.emit_sfx("pop" if reason == "pop" else "win"))
 
@@ -1910,14 +2317,14 @@ class Hub:
             return
         order = sorted(stops.items(), key=lambda kv: (kv[1]["diff"], kv[1]["at"], kv[0]))
         entries = []
-        for i, (cid, s) in enumerate(order[: self.config["winner_count"]]):
+        for i, (cid, s) in enumerate(order[: TOP_RESULTS_N]):
             if cid in self.players:
                 entries.append({
                     "client_id": cid,
                     "elapsed": round(s["elapsed"] / 1000.0, 3),
                     "diff": round(s["diff"] / 1000.0, 3),
                 })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         if awarded:
             best = awarded[0]
             summary = f"⏱️ 10.00초에 가장 가까운 건 {best['name']}님! 기록 {best['elapsed']:.2f}초 (오차 {best['diff']:.3f}초)"
@@ -1948,7 +2355,7 @@ class Hub:
         any_progress = any(s["progress"] > 0 for s in prog.values())
         entries = []
         if any_progress:
-            for i, row in enumerate(rows[: self.config["winner_count"]]):
+            for i, row in enumerate(rows[: TOP_RESULTS_N]):
                 cid = row[-1]
                 s = prog[cid]
                 entries.append({
@@ -1956,7 +2363,7 @@ class Hub:
                     "progress": s["progress"], "wrong": s["wrong"],
                     "finishMs": s["finish_ms"],
                 })
-        self.award(r, entries)
+        self.award(r, entries, track_drawn=False)
         if entries:
             summary = f"🎨 색깔 눈치 게임 종료! {len([1 for s in prog.values() if s['finished']])}명 완주!"
         else:
@@ -1972,9 +2379,9 @@ class Hub:
         for i, cid in enumerate(r.get("chosen", [])):
             if cid in self.players:
                 entries.append({"client_id": cid})
-        self.award(r, entries)
+        self.award(r, entries, track_drawn=False)
         names = ", ".join(w["name"] for w in r.get("winners", []))
-        summary = f"🏁 결승선 통과! {names} 당첨! 🎉" if names else "결승선을 통과한 참가자가 없어요."
+        summary = f"🏁 결승선 통과! 1~5등: {names} 🎉" if names else "결승선을 통과한 참가자가 없어요."
         self.begin_finish(r, summary)
         asyncio.create_task(self.emit_sfx("win"))
 
@@ -1989,12 +2396,12 @@ class Hub:
             return
         order = self.ranked_players(levels)
         entries = []
-        for i, cid in enumerate(order[: self.config["winner_count"]]):
+        for i, cid in enumerate(order[: TOP_RESULTS_N]):
             entries.append({
                 "client_id": cid,
                 "level": round(levels.get(cid, 0.0), 1),
             })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         first = awarded[0]["name"] if awarded else ""
         self.begin_finish(r, f"🐶 멍! {first}님이 강아지를 가장 크게 불렀어요!")
         asyncio.create_task(self.emit_sfx("bark"))
@@ -2049,7 +2456,7 @@ class Hub:
                 self.finish_kart(r)
         else:
             finished_n = sum(1 for cid, ps in r["players"].items() if cid in self.players and ps["finished"])
-            if finished_n >= self.config["winner_count"] or now >= r["ends_at"]:
+            if finished_n >= TOP_RESULTS_N or now >= r["ends_at"]:
                 self.finish_kart(r)
 
     def finish_kart(self, r: dict) -> None:
@@ -2073,7 +2480,7 @@ class Hub:
             r["winning_team"] = win_team
             members = [cid for cid, p in self.players.items() if p["connected"] and p["team"] == win_team]
             entries = [{"client_id": cid} for cid in members]
-            self.award(r, entries)
+            self.award(r, entries, track_drawn=False)
             summary = f"🏎️ {TEAM_NAMES[win_team]} 우승! 평균 진행률 {stats[win_team]['avg']:.0f}%"
             self.begin_finish(r, summary)
             asyncio.create_task(self.emit_sfx("win"))
@@ -2094,12 +2501,12 @@ class Hub:
             self.players[it[0]]["joined_at"],
         ))
         entries = []
-        for i, (cid, ps) in enumerate(items[: self.config["winner_count"]]):
+        for i, (cid, ps) in enumerate(items[: TOP_RESULTS_N]):
             entries.append({
                 "client_id": cid,
                 "progress": round(ps["progress"], 1), "boosts": ps["boosts"],
             })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         first = awarded[0]["name"] if awarded else ""
         self.begin_finish(r, f"🏁 결승선 통과! {first}님이 1등으로 들어왔어요!")
         asyncio.create_task(self.emit_sfx("win"))
@@ -2124,14 +2531,14 @@ class Hub:
             key=lambda cid: (-scores.get(cid, 0), r["throws"].get(cid, 0), self.players[cid]["joined_at"], cid),
         )
         entries = []
-        for i, cid in enumerate(order[: self.config["winner_count"]]):
+        for i, cid in enumerate(order[: TOP_RESULTS_N]):
             if scores.get(cid, 0) <= 0:
                 continue
             entries.append({
                 "client_id": cid,
                 "score": scores.get(cid, 0), "throws": r["throws"].get(cid, 0),
             })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         first = awarded[0]["name"] if awarded else ""
         best_score = awarded[0]["score"] if awarded else 0
         self.begin_finish(r, f"❄️ 눈싸움 종료! {first}님이 {best_score}점으로 승리!")
@@ -2208,14 +2615,14 @@ class Hub:
             self.players[it[0]]["joined_at"],
         ))
         entries = []
-        for i, (cid, ps) in enumerate(items[: self.config["winner_count"]]):
+        for i, (cid, ps) in enumerate(items[: TOP_RESULTS_N]):
             if ps["total"] <= 0:
                 continue
             entries.append({
                 "client_id": cid,
                 "total": ps["total"], "frames": ps["frame"],
             })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         first = awarded[0]["name"] if awarded else ""
         best = awarded[0]["total"] if awarded else 0
         self.begin_finish(r, f"🎳 스트라이크! {first}님이 {best}핀으로 우승!" if awarded else "🎳 모두 거터… 다음 프레임엔 핀을 노려 보세요!")
@@ -2239,7 +2646,7 @@ class Hub:
                 "client_id": cid,
                 "peakDb": round(peaks.get(cid, 0.0), 1), "rank": i + 1,
             })
-        awarded = self.award(r, entries)
+        awarded = self.award(r, entries, track_drawn=False)
         top = awarded[0]
         self.begin_finish(r, f"📢 데시벨 배틀 종료! 1등 {top['name']}님 — {top['peakDb']:.1f} dB!")
         asyncio.create_task(self.emit_sfx("win"))
@@ -2265,6 +2672,14 @@ class Hub:
                 asyncio.create_task(self.emit_sfx("buzz"))
                 return {"ok": True, "message": "시작을 취소했어요."}
             return {"ok": False, "message": "카운트다운 후에 사용할 수 있어요."}
+        if self.phase == "ended":
+            if action == "cancel_auto" and key in ("ox", "chosung") and r.get("auto_next_at"):
+                self.cancel_timer("autonext")
+                r["auto_next_at"] = None
+                r["auto_next"] = False
+                self.queue_broadcast()
+                return {"ok": True, "message": "⏹ 자동 다음 문제 넘김을 멈췄어요."}
+            return {"ok": False, "message": "진행 중인 게임이 없습니다."}
         if self.phase != "playing":
             return {"ok": False, "message": "진행 중인 게임이 없습니다."}
         if action == "finish":
@@ -2370,16 +2785,21 @@ class Hub:
             rec = {"text": text, "correct": correct, "at": now}
             r["submissions"][cid] = rec
             in_winners = False
+            points_preview = 0
             if correct:
                 r["correct_order"].append(cid)
-                in_winners = len(r["correct_order"]) <= self.config["winner_count"]
-                if len(r["correct_order"]) >= self.config["winner_count"]:
-                    self.set_timer("main", 800, lambda: self.finish_chosung(r))
+                rank_no = len(r["correct_order"])
+                in_winners = rank_no <= TOP_RESULTS_N
+                points_preview = 150 if rank_no == 1 else (120 if rank_no == 2 else (100 if rank_no == 3 else 80))
+            # 전원 제출(정답·오답 포함) 시 자동으로 정답 공개 — 오답이어도 다음 문제에 그대로 참여 가능
+            active = [a for a in r.get("active_ids", []) if a in self.players]
+            if active and all(a in r["submissions"] for a in active):
+                self.set_timer("main", 800, lambda: self.finish_chosung(r))
             self.queue_broadcast()
             if correct:
-                return {"ok": True, "correct": True, "inWinners": in_winners,
-                        "message": "정답! 🎉" if in_winners else "정답이지만 아쉽게 선착순 밖이에요!"}
-            return {"ok": True, "correct": False, "message": "땡! 다시 생각해 보세요."}
+                return {"ok": True, "correct": True, "inWinners": in_winners, "points": points_preview,
+                        "message": f"정답! 🎉 (+{points_preview}P 예정)"}
+            return {"ok": True, "correct": False, "points": 0, "message": "땡! 아쉽지만 다음 문제에서 만회해요!"}
 
         # ---------------- BALLOON
         if key == "balloon":
@@ -2634,7 +3054,27 @@ async def remote_page():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "games": len(GAMES), "activeGame": hub.active_game, "phase": hub.phase}
+    return {"ok": True, "games": len(GAMES), "activeGame": hub.active_game, "phase": hub.phase, "connectedCount": len(hub.connected_ids())}
+
+
+@app.post("/api/leave")
+async def api_leave(request: Request):
+    """관객 페이지가 닫힐 때 sendBeacon으로 호출 — 참가자를 즉시 오프라인 처리하고 상태를 방송한다."""
+    raw = await request.body()
+    cid = ""
+    try:
+        data = json.loads(raw.decode("utf-8") or "{}")
+        if isinstance(data, dict):
+            cid = str(data.get("clientId") or "")
+    except Exception:
+        cid = ""
+    if not cid:
+        cid = str(request.query_params.get("clientId") or "")
+    cid = re.sub(r"[^a-zA-Z0-9_\-]", "", cid)[:64]
+    removed = False
+    if cid:
+        removed = await hub.player_leave(cid)
+    return {"ok": True, "clientId": cid, "removed": removed}
 
 
 @app.get("/api/games")

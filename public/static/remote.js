@@ -17,8 +17,8 @@
   const DRAFT_KEY = "qrrec_remote_draft_v1";
   let draft = {
     clicker: { duration: 10 },
-    ox: { question: "", answer: "O", explain: "", category: "", deck: [], deckIndex: 0 },
-    chosung: { chosung: "", hint: "", answer: "" },
+    ox: { question: "", answer: "O", explain: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 10 },
+    chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
     decibel: { duration: 15 },
   };
@@ -49,7 +49,14 @@
     rmLiveGame: $("rmLiveGame"), rmLiveTimer: $("rmLiveTimer"), rmLiveBarFill: $("rmLiveBarFill"),
     rmLiveNote: $("rmLiveNote"), rmLiveChips: $("rmLiveChips"), rmLiveExtra: $("rmLiveExtra"),
     rmRoundMeta: $("rmRoundMeta"), rmRoundResults: $("rmRoundResults"), rmRoundSummary: $("rmRoundSummary"),
+    rmParticipantsSection: $("rmParticipantsSection"), rmParticipantsMeta: $("rmParticipantsMeta"),
+    rmParticipantsCount: $("rmParticipantsCount"), rmParticipantsList: $("rmParticipantsList"),
+    rmParticipantsToggle: $("rmParticipantsToggle"),
+    rmMiniStageSection: $("rmMiniStageSection"), rmMiniStageGame: $("rmMiniStageGame"),
+    rmMiniStagePhase: $("rmMiniStagePhase"), rmMiniStage: $("rmMiniStage"),
+    rmWinnerConfigBox: $("rmWinnerConfigBox"), rmWinnerConfigHint: $("rmWinnerConfigHint"),
   };
+  let lastParticipantsSig = "";
   const liveCache = { chips: "__", extra: "__", rows: "__", summary: "__" };
   const liveLast = { phase: "", badge: "", timer: "", note: "", ratio: -1 };
 
@@ -200,6 +207,44 @@
         toast(res.message || (res.ok ? "당첨자 목록을 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
       }).catch(function (e) { toast(e.message, "err"); });
     });
+    if (els.rmParticipantsToggle) {
+      els.rmParticipantsToggle.addEventListener("click", function () {
+        if (!els.rmParticipantsList) return;
+        const collapsed = els.rmParticipantsList.classList.toggle("collapsed");
+        els.rmParticipantsToggle.textContent = collapsed ? "펼치기 ▼" : "접기 ▲";
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ 전체 참가자 명단 (접속/오프라인 · 팀 · 시연 · 당첨 배지)
+  function updateParticipantsPanel(st) {
+    if (!els.rmParticipantsList) return;
+    const players = (st.players || []).slice();
+    const connected = players.filter(function (p) { return p.connected; }).length;
+    const total = players.length;
+    const drawnSet = new Set(st.drawnIds || ((st.winnersHistory || []).map(function (w) { return w.clientId; })));
+    if (els.rmParticipantsMeta) els.rmParticipantsMeta.textContent = `접속 ${connected}명 / 누적 ${total}명`;
+    if (els.rmParticipantsCount) els.rmParticipantsCount.textContent = `👥 전체 ${total}명`;
+    const sig = JSON.stringify([st.mode, total, connected, players.map(function (p) {
+      return [p.id, p.name, p.team, !!p.connected, !!p.demo, drawnSet.has(p.id)];
+    })]);
+    if (sig === lastParticipantsSig) return;
+    lastParticipantsSig = sig;
+    const sorted = players.slice().sort(function (a, b) {
+      if (!!a.connected !== !!b.connected) return a.connected ? -1 : 1;
+      return (a.drawNumber || 0) - (b.drawNumber || 0);
+    });
+    els.rmParticipantsList.innerHTML = sorted.length ? sorted.map(function (p) {
+      const won = drawnSet.has(p.id);
+      return `<div class="rm-part ${p.connected ? "online" : "offline"} ${p.demo ? "demo" : ""} ${won ? "won" : ""}" data-cid="${escapeHtml(p.id)}">
+        <span class="rm-part-dot" title="${p.connected ? "접속 중" : "오프라인"}"></span>
+        <span class="rm-part-name">${escapeHtml(p.name)}</span>
+        ${p.demo ? `<span class="rm-part-badge demo">🤖 시연</span>` : ""}
+        ${st.mode === "team" ? `<span class="team-pill ${p.team === "B" ? "team-b" : "team-a"}">${teamName(p.team)}</span>` : ""}
+        ${won ? `<span class="rm-part-badge won">🏆 당첨</span>` : ""}
+        <span class="rm-part-state">${p.connected ? "접속" : "나감"}</span>
+      </div>`;
+    }).join("") : `<div class="empty-note rrl-empty">아직 입장한 참가자가 없어요. QR로 입장하면 여기에 바로 표시됩니다!</div>`;
   }
 
   // ------------------------------------------------------------------ state
@@ -215,7 +260,12 @@
       b.classList.toggle("active", Number(b.dataset.wc) === Number(st.config.winnerCount));
     });
     els.rmExcludeToggle.checked = !!st.config.excludeWinners;
-    els.rmConfigMeta.textContent = `당첨 ${st.config.winnerCount}명${st.config.excludeWinners ? " · 이전 당첨 제외" : ""}`;
+    const isLuckyNow = st.activeGame === "lucky";
+    if (els.rmWinnerConfigBox) els.rmWinnerConfigBox.classList.toggle("hidden", !isLuckyNow);
+    if (els.rmWinnerConfigHint) els.rmWinnerConfigHint.classList.toggle("hidden", isLuckyNow);
+    els.rmConfigMeta.textContent = isLuckyNow
+      ? `🎲 럭키 드로우 · 당첨 ${st.config.winnerCount}명${st.config.excludeWinners ? " · 이전 당첨 제외" : ""}`
+      : "럭키 드로우 전용 · 다른 게임은 1~5등";
 
     // Stage UI toggles
     const ui = st.ui || {};
@@ -242,7 +292,58 @@
     }
     updateRevealButton();
     updateNowAndButtons();
+    updateOxPointsControls();
+    updateChosungPointsControls();
     updateLivePanel();
+    updateParticipantsPanel(st);
+    renderMiniStage();
+  }
+
+  function updateChosungPointsControls() {
+    if (!state) return;
+    const roundsEl = document.getElementById("rmChosungPointsRounds");
+    if (roundsEl) roundsEl.textContent = `이번 세트 ${Number(state.chosungRoundsPlayed) || 0}문제`;
+    const anBtn = document.getElementById("rmChosungAutoNextBtn");
+    if (anBtn) {
+      const on = !!state.chosungAutoNext;
+      anBtn.textContent = `⏭️ 자동 다음 문제: ${on ? "ON" : "OFF"}`;
+      anBtn.classList.toggle("on", on);
+    }
+    const rowsEl = document.getElementById("rmChosungPointsTopRows");
+    if (!rowsEl) return;
+    const ranking = (state.chosungRanking || []).slice(0, 5);
+    const any = ranking.some(function (x) { return Number(x.points || 0) > 0; });
+    rowsEl.innerHTML = any ? ranking.map(function (x, i) {
+      return `<div class="opb-row ${i === 0 ? "top" : ""}">
+        <span class="opb-rank">${i + 1}</span>
+        <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
+      </div>`;
+    }).join("") : `<div class="opb-empty">아직 초성 포인트가 없어요. 빠른 정답 1위 +150P!</div>`;
+  }
+
+  function updateOxPointsControls() {
+    if (!state) return;
+    const roundsEl = document.getElementById("rmOxPointsRounds");
+    if (!roundsEl) return;
+    roundsEl.textContent = `이번 세트 ${Number(state.oxRoundsPlayed) || 0}문제`;
+    const anBtn = document.getElementById("rmOxAutoNextBtn");
+    if (anBtn) {
+      const on = !!state.oxAutoNext;
+      anBtn.textContent = `⏭️ 자동 다음 문제: ${on ? "ON" : "OFF"}`;
+      anBtn.classList.toggle("on", on);
+    }
+    const rowsEl = document.getElementById("rmOxPointsTopRows");
+    if (!rowsEl) return;
+    const ranking = (state.oxRanking || []).slice(0, 5);
+    const any = ranking.some(function (x) { return Number(x.points || 0) > 0; });
+    rowsEl.innerHTML = any ? ranking.map(function (x, i) {
+      return `<div class="opb-row ${i === 0 ? "top" : ""}">
+        <span class="opb-rank">${i + 1}</span>
+        <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
+      </div>`;
+    }).join("") : `<div class="opb-empty">아직 OX 포인트가 없어요. 정답을 맞히면 +100P~+150P!</div>`;
   }
 
   function updateNowAndButtons() {
@@ -416,16 +517,50 @@
           <div class="rl-split-cap"><span>⭕ O ${o}표</span><span>❌ X ${x}표</span></div>
         </div>`;
       }
+      const ranking = (st.oxRanking || []).slice(0, 5);
+      const gains = r.pointsAwarded || {};
+      const anyPts = (st.oxRanking || []).some(function (q) { return Number(q.points || 0) > 0; });
+      if (rv && r.autoNextAt) {
+        oxExtra += `<div class="rl-autonext" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b class="rl-autonext-num" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
+      }
+      if (anyPts) {
+        oxExtra += `<div class="rl-ox-points" id="rmOxPointsBoard">
+          <div class="rl-ox-points-head"><span>🏆 OX 포인트 순위</span><span class="rl-ox-pts-meta">세트 ${Number(st.oxRoundsPlayed) || 0}문제</span></div>
+          ${ranking.map(function (q, i) {
+            const g = rv ? Number(gains[q.clientId] || 0) : null;
+            return `<div class="rl-ox-pr ${i === 0 ? "top" : ""}">
+              <span class="rl-ox-pr-rank">${i + 1}</span>
+              <span class="rl-ox-pr-name">${q.demo ? "🤖 " : ""}${escapeHtml(q.name)}</span>
+              ${g != null ? `<span class="rl-ox-pr-gain ${g > 0 ? "plus" : "zero"}">${g > 0 ? "+" + g + "P" : "+0P"}</span>` : ""}
+              <b class="rl-ox-pr-pts">${Number(q.points || 0)}P</b>
+            </div>`;
+          }).join("")}
+        </div>`;
+      }
       out.extraHtml = oxExtra;
-      if (r.revealed || isEnded) {
+      // /remote 결과(이번 라운드 결과 섹션): OX 포인트 순위 1~5등
+      if (anyPts) {
+        out.rows = ranking.map(function (q) {
+          const g = rv ? Number(gains[q.clientId] || 0) : null;
+          const metric = rv
+            ? `${Number(q.points || 0)}P (이번 ${g > 0 ? "+" + g + "P" : "+0P"})`
+            : `${Number(q.points || 0)}P`;
+          return mkRow(q.clientId, pm, metric, {
+            name: q.name, team: q.team,
+            winner: !!(rv && wm[q.clientId]),
+          });
+        });
+        out.boardNote = "";
+        if (rv && r.setComplete) out.note = `🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등!`;
+      } else if (rv) {
         out.rows = (r.winners || []).slice(0, 5).map(function (w) {
-          return mkRow(w.clientId, pm, (w.choice === "X" ? "❌" : "⭕") + " 정답", {
+          return mkRow(w.clientId, pm, (w.choice === "X" ? "❌" : "⭕") + " 정답 · +0P", {
             name: w.name, team: w.team, winner: true,
           });
         });
-        if (!out.rows.length) out.boardNote = "정답 보너스 당첨자가 없어요.";
+        if (!out.rows.length) out.boardNote = "아직 OX 포인트가 없어요. 다음 문제에서 정답을 맞혀 보세요!";
       } else {
-        out.boardNote = "⏳ 정답을 공개하면 빠른 정답 1~3등이 여기에 표시됩니다.";
+        out.boardNote = "⏳ 정답을 공개하면 OX 포인트 순위 1~5등이 여기에 표시됩니다.";
       }
       return out;
     }
@@ -453,6 +588,41 @@
       if (!out.rows.length) {
         out.boardNote = isEnded ? "정답자가 없어요." : ((r.submittedCount || 0) > 0 ? `아직 정답자가 없어요 · 제출 ${r.submittedCount}명` : "아직 제출한 참가자가 없어요.");
       }
+      const csRanking = (st.chosungRanking || []).slice(0, 5);
+      const csGains = r.pointsAwarded || {};
+      const csPts = (st.chosungRanking || []).some(function (q) { return Number(q.points || 0) > 0; });
+      if (r.revealed || isEnded) {
+        if (csPts) {
+          out.rows = csRanking.map(function (q) {
+            const g = Number(csGains[q.clientId] || 0);
+            return mkRow(q.clientId, pm, `${Number(q.points || 0)}P (이번 ${g > 0 ? "+" + g + "P" : "+0P"})`, {
+              name: q.name, team: q.team, winner: !!(wm[q.clientId]),
+            });
+          });
+          out.boardNote = "";
+        }
+      }
+      let csExtra = "";
+      if (r.revealed && r.autoNextAt) csExtra += `<div class="rl-autonext" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b class="rl-autonext-num" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
+      if (r.category || r.level || r.deckPos) {
+        csExtra += `<div class="rl-ox-meta" style="margin-top:4px">${r.category ? `<span class="rl-ox-cat">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="rl-ox-pos">${r.deckPos}/${r.deckTotal || 10}번 문제</span>` : ""}</div>`;
+      }
+      if (csPts) {
+        csExtra += `<div class="rl-ox-points" id="rmChosungPointsBoard">
+          <div class="rl-ox-points-head"><span>🏆 초성 포인트 순위</span><span class="rl-ox-pts-meta">세트 ${Number(st.chosungRoundsPlayed) || 0}문제</span></div>
+          ${csRanking.map(function (q, i) {
+            const g = (r.revealed || isEnded) ? Number(csGains[q.clientId] || 0) : null;
+            return `<div class="rl-ox-pr ${i === 0 ? "top" : ""}">
+              <span class="rl-ox-pr-rank">${i + 1}</span>
+              <span class="rl-ox-pr-name">${q.demo ? "🤖 " : ""}${escapeHtml(q.name)}</span>
+              ${g != null ? `<span class="rl-ox-pr-gain ${g > 0 ? "plus" : "zero"}">${g > 0 ? "+" + g + "P" : "+0P"}</span>` : ""}
+              <b class="rl-ox-pr-pts">${Number(q.points || 0)}P</b>
+            </div>`;
+          }).join("")}
+        </div>`;
+      }
+      out.extraHtml = csExtra;
+      if (isEnded && r.setComplete) out.note = `🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등!`;
       return out;
     }
 
@@ -749,7 +919,7 @@
         <span class="rrl-name">${row.demo ? "🤖 " : ""}${escapeHtml(row.name)}${st.mode === "team" && row.team ? ` <span class="team-pill ${row.team === "B" ? "team-b" : "team-a"}">${teamName(row.team)}</span>` : ""}</span>
         <span class="rrl-right">
           ${row.metric ? `<span class="rrl-metric">${escapeHtml(row.metric)}</span>` : ""}
-          ${row.winner ? `<span class="rrl-pts">🏆 당첨</span>` : ""}
+          ${row.winner && st.activeGame === "lucky" ? `<span class="rrl-pts">🏆 당첨</span>` : ""}
         </span>
         ${row.bar != null ? `<div class="rrl-bar"><div class="rrl-fill" style="width:${Math.max(2, Math.round(row.bar))}%"></div></div>` : ""}
       </div>`;
@@ -902,7 +1072,7 @@
 
     if (key === "clicker") {
       html += `<label class="field-label">⚡ 터치터치 시간 <b id="rmClickerDurLabel" style="color:var(--yellow)">${draft.clicker.duration}초</b></label>` + durationHtml("rmClickerDur", [10, 30], draft.clicker.duration, 5, 180) +
-        `<div class="config-note"><b>10초·30초</b> 프리셋을 누르거나 5~180초 직접 입력! 가장 많이 누른 상위 ${state ? state.config.winnerCount : 1}명이 당첨!</div>`;
+        `<div class="config-note"><b>10초·30초</b> 프리셋을 누르거나 5~180초 직접 입력! 가장 많이 누른 <b>상위 5명(1~5등)</b>이 결과에 표시됩니다!</div>`;
     } else if (key === "balloon") {
       html += `<label class="field-label">🎈 풍선 터뜨리기 제한 시간 <b id="rmBalloonDurLabel" style="color:var(--yellow)">${draft.balloon.duration}초</b></label>` +
         durationHtml("rmBalloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180) +
@@ -914,25 +1084,39 @@
     } else if (key === "ox") {
       html += Q.oxConfigHtml("rmOx", draft.ox);
       html += `<button type="button" class="btn yellow block" id="rmRevealBtn" disabled>⭕❌ 정답 공개</button>`;
+      html += `<div class="ox-points-box" id="rmOxPointsBox">
+          <div class="opb-head"><span class="opb-title">🏆 OX 포인트 순위</span><span class="opb-meta" id="rmOxPointsRounds">이번 세트 0문제</span></div>
+          <div class="opb-rows" id="rmOxPointsTopRows"></div>
+          <div class="ox-autonext-row">
+            <button type="button" class="ox-autonext-toggle" id="rmOxAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
+            <span class="ox-autonext-sub">정답 공개 후 3.5초 뒤 다음 문제로 자동 넘김</span>
+          </div>
+          <button type="button" class="btn yellow block opb-reset" id="rmOxResetPointsBtn">🔄 OX 포인트 초기화 (새 세트 시작)</button>
+          <div class="small muted">정답 <b>+100P</b> · 빠른 정답 보너스 최대 <b>+50P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 세트 끝까지 참여!</div>
+        </div>`;
     } else if (key === "chosung") {
-      html += `<label class="field-label" for="rmChoChars">🔤 초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
-        <input type="text" id="rmChoChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
-        <label class="field-label" for="rmChoHint">💡 힌트</label>
-        <input type="text" id="rmChoHint" maxlength="90" placeholder="예: 대한민국의 수도" value="${escapeHtml(draft.chosung.hint)}">
-        <label class="field-label" for="rmChoAnswer">정답</label>
-        <input type="text" id="rmChoAnswer" maxlength="40" placeholder="예: 서울" value="${escapeHtml(draft.chosung.answer)}">
-        <button type="button" class="btn yellow block" id="rmRevealBtn" disabled>🔤 정답 공개</button>
-        <div class="config-note">가장 먼저 맞힌 <b>당첨 인원(1~3명)</b>이 당첨! <b>시작 후 '정답 공개'</b>로 바로 마무리할 수 있어요.</div>`;
+      html += Q.chosungConfigHtml("rmCs", draft.chosung);
+      html += `<button type="button" class="btn yellow block" id="rmRevealBtn" disabled>🔤 정답 공개</button>`;
+      html += `<div class="ox-points-box cs-points-box" id="rmChosungPointsBox">
+          <div class="opb-head"><span class="opb-title">🏆 초성 포인트 순위</span><span class="opb-meta" id="rmChosungPointsRounds">이번 세트 0문제</span></div>
+          <div class="opb-rows" id="rmChosungPointsTopRows"></div>
+          <div class="ox-autonext-row">
+            <button type="button" class="ox-autonext-toggle" id="rmChosungAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
+            <span class="ox-autonext-sub">정답 공개 후 3.5초 뒤 다음 문제로 자동 넘김</span>
+          </div>
+          <button type="button" class="btn yellow block opb-reset" id="rmChosungResetPointsBtn">🔄 초성 포인트 초기화</button>
+          <div class="small muted">빠른 정답 순으로 1위 <b>+150P</b> · 2위 <b>+120P</b> · 3위 <b>+100P</b> · 그 외 정답 <b>+80P</b> — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
+        </div>`;
     } else {
       const notes = {
         lucky: "🎱 로또 추첨기! 참가자의 <b>입장명</b>이 적힌 로또 공이 섞이고, 당첨 공이 트레이로 하나씩 나와요. 당첨 인원만큼 뽑혀요.",
-        reaction: "⏱️ 시작 후 <b>3초 동안 타이머 표시 → 사라짐</b>. 참가자가 10.00초에 가장 가깝게 STOP! 상위 1~3등 당첨.",
+        reaction: "⏱️ 시작 후 <b>3초 동안 타이머 표시 → 사라짐</b>. 참가자가 10.00초에 가장 가깝게 STOP! 상위 1~5등 결과 표시.",
         stroop: "🎨 8문제! 글자 뜻이 아니라 <b>글자 색</b>과 같은 버튼을 빠르게. 완주 시간 + 오답당 1초 페널티.",
-        race: "🏃 참가자 전원 달리기! 먼저 결승선을 통과한 <b>당첨 인원</b> 당첨.",
-        dog: "🐶 15초 동안 마이크 데시벨 또는 버튼 연타로 강아지 부르기! 상위 1~3명 당첨.",
+        race: "🏃 참가자 전원 달리기! 먼저 결승선을 통과한 <b>상위 5명(1~5등)</b> 결과를 보여줘요!",
+        dog: "🐶 15초 동안 마이크 데시벨 또는 버튼 연타로 강아지 부르기! 상위 1~5등 결과 표시.",
         kart: "🏎️ 좌·우 3레인 카트 레이스! 💨부스터 / 🪨장애물. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정.",
         snowball: "❄️ 20초 · 5번 던지기. 꾹 눌러 충전 후 발사! 골든존(±4)에 맞히면 <b>40점</b>, 일반 존(±12)은 20점.",
-        bowling: "🎳 3프레임 스와이프 볼링! 최다 핀 상위 1~3명 당첨.",
+        bowling: "🎳 3프레임 스와이프 볼링! 최다 핀 상위 1~5등 결과 표시.",
       };
       html += `<div class="config-note">${notes[key] || ""}</div>`;
     }
@@ -946,12 +1130,38 @@
         onEdit: saveDraft,
         onRerender: function () { saveDraft(); renderConfig("ox"); },
       });
+      const rmOxResetPts = document.getElementById("rmOxResetPointsBtn");
+      if (rmOxResetPts) rmOxResetPts.addEventListener("click", function () {
+        rt.rpc("ox:reset_points").then(function (res) {
+          toast(res.message || (res.ok ? "OX 포인트를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      const rmOxAutoBtn = document.getElementById("rmOxAutoNextBtn");
+      if (rmOxAutoBtn) rmOxAutoBtn.addEventListener("click", function () {
+        rt.rpc("ox:set_auto_next", { enabled: !(state && state.oxAutoNext) }).then(function (res) {
+          toast(res.message || (res.ok ? "자동 다음 문제 설정을 바꿨어요." : "변경 실패"), res.ok ? "ok" : "err", 1600);
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      updateOxPointsControls();
     }
     if (key === "chosung") {
-      const c = document.getElementById("rmChoChars"), h = document.getElementById("rmChoHint"), a = document.getElementById("rmChoAnswer");
-      c.addEventListener("input", function () { draft.chosung.chosung = c.value.slice(0, 30); saveDraft(); });
-      h.addEventListener("input", function () { draft.chosung.hint = h.value.slice(0, 90); saveDraft(); });
-      a.addEventListener("input", function () { draft.chosung.answer = a.value.slice(0, 40); saveDraft(); });
+      Q.bindChosungConfig("rmCs", draft.chosung, {
+        onEdit: saveDraft,
+        onRerender: function () { saveDraft(); renderConfig("chosung"); },
+      });
+      const rmCsResetPts = document.getElementById("rmChosungResetPointsBtn");
+      if (rmCsResetPts) rmCsResetPts.addEventListener("click", function () {
+        rt.rpc("chosung:reset_points").then(function (res) {
+          toast(res.message || (res.ok ? "초성 포인트를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      const rmCsAutoBtn = document.getElementById("rmChosungAutoNextBtn");
+      if (rmCsAutoBtn) rmCsAutoBtn.addEventListener("click", function () {
+        rt.rpc("chosung:set_auto_next", { enabled: !(state && state.chosungAutoNext) }).then(function (res) {
+          toast(res.message || (res.ok ? "자동 다음 문제 설정을 바꿨어요." : "변경 실패"), res.ok ? "ok" : "err", 1600);
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      updateChosungPointsControls();
     }
     const reveal = document.getElementById("rmRevealBtn");
     if (reveal) {
@@ -980,17 +1190,361 @@
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
     else if (key === "ox") cfg = Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
-    else if (key === "chosung") cfg = { chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer };
+    else if (key === "chosung") cfg = Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
       if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");
     }).catch(function (e) { toast(e.message, "err"); });
   }
 
   // ------------------------------------------------------------------ live ticker
+  // ------------------------------------------------------------------ 📺 라이브 미니 무대 (모든 게임 실시간 시각화)
+  let miniStageSig = "";
+  function miniStageActive(st) {
+    return !!(st && st.activeGame && st.round && !st.round.preview && (st.phase === "countdown" || st.phase === "playing" || st.phase === "ended"));
+  }
+  function renderMiniStage() {
+    if (!els.rmMiniStageSection || !els.rmMiniStage) return;
+    const st = state;
+    const show = miniStageActive(st);
+    els.rmMiniStageSection.classList.toggle("hidden", !show);
+    if (!show) {
+      if (miniStageSig !== "") { miniStageSig = ""; els.rmMiniStage.innerHTML = ""; }
+      return;
+    }
+    const g = GAME_MAP[st.activeGame] || { icon: "🎮", name: "게임" };
+    const r = st.round;
+    if (els.rmMiniStageGame) els.rmMiniStageGame.textContent = `${g.icon} ${g.name}`;
+    if (els.rmMiniStagePhase) {
+      const pl = { countdown: "카운트다운", playing: "PLAYING", ended: "종료" }[st.phase] || "대기";
+      els.rmMiniStagePhase.textContent = pl;
+      els.rmMiniStagePhase.className = "rms-phase " + st.phase;
+    }
+    const sig = [st.activeGame, st.phase, r.startedAt || st.countdownEndsAt || "", r.revealed ? 1 : 0,
+      (r.winners || []).length, r.setComplete ? 1 : 0, r.autoNextAt ? 1 : 0,
+      r.teamMode ? 1 : 0, (r.racers || []).length, Object.keys(r.players || {}).length].join("|");
+    if (sig === miniStageSig) return;
+    miniStageSig = sig;
+    els.rmMiniStage.innerHTML = miniStageHtml(st, r, g);
+    tickMiniStage();
+  }
+
+  function miniStageBadges(r) {
+    return `${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}` +
+      `${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}` +
+      `${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}`;
+  }
+
+  function miniStageHtml(st, r, g) {
+    const key = st.activeGame;
+    const ended = st.phase === "ended";
+    if (st.phase === "countdown") {
+      const cd = st.countdownEndsAt || (serverNow() + 3000);
+      return `<div class="rms-countdown" id="rmsCountdown" data-cd="${cd}">
+        <div class="rms-cd-ring"></div>
+        <div class="rms-cd-num" id="rmsCdNum">3</div>
+        <div class="rms-cd-cap">${g.icon} ${escapeHtml(g.name)}</div>
+        <div class="rms-cd-sub">3 · 2 · 1 · START!</div>
+      </div>`;
+    }
+    const timer = `<div class="rms-timer" id="rmsTimerBig" data-ends-at="${r.endsAt || 0}" data-start="${r.startedAt || 0}">—</div>`;
+    const endRibbon = ended ? `<div class="rms-ended-ribbon">🏁 라운드 종료${(r.winners || []).length ? " · 1~5등 발표" : ""}</div>` : "";
+
+    if (key === "clicker") {
+      const rows = (r.rows || []).slice(0, 5);
+      const max = Math.max(1, ...rows.map(function (x) { return Number(x.count) || 0; }));
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">⚡ 터치터치</span>${timer}</div>
+        <div class="rms-bars">${rows.length ? rows.map(function (x, i) {
+          return `<div class="rms-bar-row">
+            <span class="rms-bar-rank">${i + 1}</span>
+            <span class="rms-bar-name">${escapeHtml(x.name || "참가자")}</span>
+            <div class="rms-bar-track"><div class="rms-bar-fill" style="width:${Math.max(4, Math.round((Number(x.count) || 0) / max * 100))}%"></div></div>
+            <b class="rms-bar-val">${Number(x.count) || 0}회</b>
+          </div>`;
+        }).join("") : `<div class="rms-empty">아직 클릭 기록이 없어요!</div>`}</div>`;
+    }
+
+    if (key === "ox") {
+      const revealed = !!r.revealed;
+      const counts = r.counts || { O: 0, X: 0 };
+      const ans = r.answer;
+      const correctN = Object.keys(r.answers || {}).filter(function (cid) { return r.answers[cid] && r.answers[cid].correct === true; }).length;
+      const meta = miniStageBadges(r);
+      return `${endRibbon}
+        <div class="rms-head-row"><span class="rms-meta-row">${meta || `<span class="rms-title">⭕❌ OX 퀴즈</span>`}</span>${timer}</div>
+        <div class="rms-ox-q">${escapeHtml(r.question || "")}</div>
+        <div class="rms-ox-split">
+          <div class="rms-ox-side o ${revealed && ans === "O" ? "correct" : ""} ${revealed && ans !== "O" ? "wrong" : ""}"><b>⭕</b><span id="rmsOxCountO">${counts.O || 0}명</span></div>
+          <div class="rms-ox-side x ${revealed && ans === "X" ? "correct" : ""} ${revealed && ans !== "X" ? "wrong" : ""}"><b>❌</b><span id="rmsOxCountX">${counts.X || 0}명</span></div>
+        </div>
+        <div class="rms-meta-line"><span id="rmsOxAnswered">제출 ${r.answeredCount || 0}명</span>${revealed ? ` · 정답 <b>${ans || ""}</b> · 정답자 <b>${correctN}</b>명` : " · 정답 공개 대기 중…"}</div>
+        ${revealed && r.explain ? `<div class="rms-explain">💡 ${escapeHtml(r.explain)}</div>` : ""}
+        ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b id="rmsAutoNext" data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
+        ${r.setComplete ? `<div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등</div>` : ""}`;
+    }
+
+    if (key === "chosung") {
+      const revealed = !!r.revealed;
+      const subs = Object.keys(r.submissions || {}).map(function (cid) {
+        const s = r.submissions[cid] || {};
+        return { cid: cid, text: s.text || "", correct: !!s.correct, at: Number(s.at) || 0 };
+      }).sort(function (a, b) { return b.at - a.at; }).slice(0, 6);
+      const meta = miniStageBadges(r);
+      return `${endRibbon}
+        <div class="rms-head-row"><span class="rms-meta-row">${meta || `<span class="rms-title">🔤 초성 퀴즈</span>`}</span>${timer}</div>
+        <div class="rms-cs-chars">${escapeHtml(r.chosung || "")}</div>
+        ${r.hint ? `<div class="rms-cs-hint">💡 ${escapeHtml(r.hint)}</div>` : ""}
+        ${revealed ? `<div class="rms-cs-answer">정답: ${escapeHtml(r.answer || "")}</div>` : `<div class="rms-meta-line">제출 <b id="rmsCsSub">${r.submittedCount || 0}</b>명 · 정답 <b id="rmsCsOk">${r.correctCount || 0}</b>명</div>`}
+        <div class="rms-cs-feed">${subs.map(function (s) {
+          const p = (st.players || []).find(function (x) { return x.id === s.cid; });
+          return `<span class="rms-chip ${s.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(s.text)}${s.correct ? " ✓" : " …"}</span>`;
+        }).join("")}</div>
+        ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b id="rmsAutoNext" data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
+        ${r.setComplete ? `<div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등</div>` : ""}`;
+    }
+
+    if (key === "lucky") {
+      const winners = r.winners || [];
+      const total = r.totalWinners || 1;
+      const balls = winners.map(function (w) {
+        return `<div class="rms-lotto-ball win">${Q.lottoNameBallHtml(w.drawNumber, w.name, "sm-name", "46px")}<small>${escapeHtml(w.name)}</small></div>`;
+      }).join("");
+      let spinning = "";
+      for (let i = winners.length; i < Math.max(1, total); i++) spinning += `<div class="rms-lotto-ball spin"><span>🎱</span></div>`;
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎱 럭키 드로우</span><span class="rms-pos">${winners.length}/${total} 공 배출</span></div>
+        <div class="rms-lotto">${balls}${spinning}</div>`;
+    }
+
+    if (key === "balloon") {
+      const team = !!r.teamMode;
+      const pa = team ? Math.round(((r.pressure || {}).A) || 0) : Math.round(((r.pressure || {}).ALL) || 0);
+      const pb = team ? Math.round(((r.pressure || {}).B) || 0) : 0;
+      const pm = playerMap(st);
+      const pumps = entriesOf(r.pumps || {}).sort(function (a, b) { return (Number(b.v) || 0) - (Number(a.v) || 0); });
+      const topP = pumps.length ? (pm[pumps[0].id] || { name: "참가자" }).name : "—";
+      const topN = pumps.length ? Number(pumps[0].v) || 0 : 0;
+      if (team) {
+        return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎈 풍선 터뜨리기 · 팀전</span>${timer}</div>
+          <div class="rms-balloon-duo">
+            <div class="rms-balloon-col"><div class="rms-balloon pink" id="rmsBalloonA" style="--p:${pa}"><span id="rmsBalloonPctA">${pa}%</span></div><small>레드팀</small></div>
+            <div class="rms-balloon-col"><div class="rms-balloon cyan" id="rmsBalloonB" style="--p:${pb}"><span id="rmsBalloonPctB">${pb}%</span></div><small>블루팀</small></div>
+          </div>`;
+      }
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎈 풍선 터뜨리기</span>${timer}</div>
+        <div class="rms-balloon-wrap"><div class="rms-balloon" id="rmsBalloon" style="--p:${pa}"><span id="rmsBalloonPct">${pa}%</span></div></div>
+        <div class="rms-meta-line">최다 펌프 <b>${escapeHtml(topP)}</b> · ${topN}회</div>`;
+    }
+
+    if (key === "reaction") {
+      const stops = entriesOf(r.stops || {});
+      const hidden = serverNow() >= (r.hideAt || 0);
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">⏱️ 눈감고 10초</span>${timer}</div>
+        <div class="rms-react ${hidden ? "hidden-t" : ""}" id="rmsReact">
+          <div class="rms-react-big" id="rmsReactBig">${hidden ? "🙈" : "0.00"}</div>
+          <div class="rms-meta-line">${hidden ? "타이머 숨김! 10.00초에 STOP!" : "타이머가 3초 뒤 사라져요"}</div>
+        </div>
+        <div class="rms-meta-line">STOP <b>${stops.length}</b>명</div>`;
+    }
+
+    if (key === "stroop") {
+      const rows = (r.rows || []).slice(0, 6);
+      const total = r.total || 8;
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎨 색깔 눈치 게임</span>${timer}</div>
+        <div class="rms-bars">${rows.length ? rows.map(function (x, i) {
+          return `<div class="rms-bar-row">
+            <span class="rms-bar-rank">${i + 1}</span>
+            <span class="rms-bar-name">${escapeHtml(x.name || "참가자")}</span>
+            <div class="rms-bar-track"><div class="rms-bar-fill cyan" style="width:${Math.max(3, Math.round((x.progress || 0) / total * 100))}%"></div></div>
+            <b class="rms-bar-val">${x.progress || 0}/${total}</b>
+          </div>`;
+        }).join("") : `<div class="rms-empty">참가자를 기다리는 중…</div>`}</div>`;
+    }
+
+    if (key === "race") {
+      const racers = (r.racers || []).slice(0, 6);
+      const winnerIds = new Set((r.winners || []).map(function (w) { return w.clientId; }));
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🏃 경품 달리기 추첨</span>${timer}</div>
+        <div class="rms-tracks">${racers.length ? racers.map(function (x) {
+          const pct = Math.min(100, Math.max(0, (Number(x.progress) || 0) * 100));
+          return `<div class="rms-track-row">
+            <span class="rms-track-name">${escapeHtml(x.name || "참가자")}</span>
+            <div class="rms-track"><span class="rms-runner ${winnerIds.has(x.clientId) ? "win" : ""}" data-cid="${escapeHtml(x.clientId)}" style="left:${pct}%">🏃</span><span class="rms-finish-flag">🏁</span></div>
+          </div>`;
+        }).join("") : `<div class="rms-empty">출발선 준비 중…</div>`}</div>`;
+    }
+
+    if (key === "kart") {
+      const players = r.players || {};
+      const pm = playerMap(st);
+      const list = Object.keys(players).filter(function (cid) { return !!pm[cid]; }).map(function (cid) {
+        const ps = players[cid] || {};
+        return { cid: cid, name: pm[cid].name, team: pm[cid].team, progress: Number(ps.progress) || 0 };
+      }).sort(function (a, b) { return (b.progress - a.progress); }).slice(0, 6);
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🏎️ ${r.teamMode ? "팀 카트 레이스" : "카트 레이스"}</span>${timer}</div>
+        <div class="rms-tracks">${list.length ? list.map(function (x) {
+          const pct = Math.min(100, Math.max(0, x.progress));
+          return `<div class="rms-track-row">
+            <span class="rms-track-name">${escapeHtml(x.name)}</span>
+            <div class="rms-track"><span class="rms-runner ${x.team === "B" ? "blue" : "pink"}" data-cid="${escapeHtml(x.cid)}" style="left:${pct}%">🏎️</span><span class="rms-finish-flag">🏁</span></div>
+          </div>`;
+        }).join("") : `<div class="rms-empty">카트를 준비하는 중…</div>`}</div>`;
+    }
+
+    if (key === "dog" || key === "decibel") {
+      const isDog = key === "dog";
+      const pm = playerMap(st);
+      const map = isDog ? (r.levels || {}) : (r.peaks || {});
+      const list = entriesOf(map).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        return { name: pm[e.id].name, v: Number(e.v) || 0 };
+      }).sort(function (a, b) { return b.v - a.v; }).slice(0, 5);
+      const top = list[0];
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">${isDog ? "🐶 강아지 부르기" : "📢 데시벨 배틀"}</span>${timer}</div>
+        <div class="rms-sound-hero"><span class="rms-sound-ico">${isDog ? "🐶" : "📢"}</span><b>${top && top.v > 0 ? top.v.toFixed(1) : "0.0"}</b><small>${isDog ? "/100" : "dB"}</small></div>
+        <div class="rms-bars">${list.length ? list.map(function (x, i) {
+          const w = isDog ? Math.min(100, x.v) : Math.max(2, Math.min(100, ((x.v - 30) / 90) * 100));
+          return `<div class="rms-bar-row">
+            <span class="rms-bar-rank">${i + 1}</span>
+            <span class="rms-bar-name">${escapeHtml(x.name)}</span>
+            <div class="rms-bar-track"><div class="rms-bar-fill ${isDog ? "yellow" : "pink"}" style="width:${x.v > 0 ? w : 0}%"></div></div>
+            <b class="rms-bar-val">${x.v > 0 ? x.v.toFixed(1) : "—"}</b>
+          </div>`;
+        }).join("") : `<div class="rms-empty">참가자를 기다리는 중…</div>`}</div>`;
+    }
+
+    if (key === "snowball") {
+      const scores = r.scores || {}, throwsM = r.throws || {};
+      const pm = playerMap(st);
+      const list = entriesOf(scores).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        return { name: pm[e.id].name, score: Number(e.v) || 0, throws: Number(throwsM[e.id]) || 0 };
+      }).sort(function (a, b) { return b.score - a.score; }).slice(0, 5);
+      const maxS = Math.max(1, ...list.map(function (x) { return x.score; }));
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">❄️ 눈싸움</span>${timer}</div>
+        <div class="rms-bars">${list.length ? list.map(function (x, i) {
+          return `<div class="rms-bar-row">
+            <span class="rms-bar-rank">${i + 1}</span>
+            <span class="rms-bar-name">${escapeHtml(x.name)} <small>${"❄️".repeat(Math.min(5, x.throws))}</small></span>
+            <div class="rms-bar-track"><div class="rms-bar-fill cyan" style="width:${Math.round(x.score / maxS * 100)}%"></div></div>
+            <b class="rms-bar-val">${x.score}점</b>
+          </div>`;
+        }).join("") : `<div class="rms-empty">아직 던진 참가자가 없어요!</div>`}</div>`;
+    }
+
+    if (key === "bowling") {
+      const players = r.players || {};
+      const pm = playerMap(st);
+      const list = Object.keys(players).filter(function (cid) { return !!pm[cid]; }).map(function (cid) {
+        const ps = players[cid] || {};
+        return { name: pm[cid].name, total: Number(ps.total) || 0 };
+      }).sort(function (a, b) { return b.total - a.total; }).slice(0, 5);
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎳 볼링</span>${timer}</div>
+        <div class="rms-bars">${list.length ? list.map(function (x, i) {
+          return `<div class="rms-bar-row">
+            <span class="rms-bar-rank">${i + 1}</span>
+            <span class="rms-bar-name">${escapeHtml(x.name)}</span>
+            <div class="rms-bar-track"><div class="rms-bar-fill yellow" style="width:${Math.min(100, Math.round(x.total / 30 * 100))}%"></div></div>
+            <b class="rms-bar-val">${x.total}핀</b>
+          </div>`;
+        }).join("") : `<div class="rms-empty">아직 굴린 참가자가 없어요!</div>`}</div>`;
+    }
+
+    return `${endRibbon}<div class="rms-head-row"><span class="rms-title">${g.icon} ${escapeHtml(g.name)}</span>${timer}</div>
+      <div class="rms-empty">${ended ? "라운드가 종료됐어요." : "진행 중…"}</div>`;
+  }
+
+  function tickMiniStage() {
+    const st = state;
+    if (!st || !st.round) return;
+    const r = st.round;
+    // generic big timer
+    const tEl = document.getElementById("rmsTimerBig");
+    if (tEl) {
+      const endsAt = Number(tEl.dataset.endsAt || 0);
+      const now = serverNow();
+      if (st.phase === "ended") tEl.textContent = "종료";
+      else if (endsAt) {
+        const rem = Math.max(0, (endsAt - now) / 1000);
+        tEl.textContent = formatSec(rem);
+        tEl.classList.toggle("urgent", rem <= 5);
+      }
+    }
+    // countdown overlay
+    const cdBox = document.getElementById("rmsCountdown");
+    if (cdBox) {
+      const rem = Math.max(0, Number(cdBox.dataset.cd || 0) - serverNow());
+      const n = Math.ceil(rem / 1000);
+      const numEl = document.getElementById("rmsCdNum");
+      if (numEl) {
+        const txt = n <= 0 ? "START!" : String(n);
+        if (numEl.textContent !== txt) {
+          numEl.textContent = txt;
+          numEl.classList.toggle("go", n <= 0);
+          numEl.classList.remove("pop");
+          void numEl.offsetWidth;
+          numEl.classList.add("pop");
+        }
+      }
+    }
+    // OX live counters
+    if (st.activeGame === "ox" && document.getElementById("rmsOxCountO")) {
+      const counts = r.counts || { O: 0, X: 0 };
+      const oEl = document.getElementById("rmsOxCountO"), xEl = document.getElementById("rmsOxCountX"), aEl = document.getElementById("rmsOxAnswered");
+      if (oEl) oEl.textContent = (counts.O || 0) + "명";
+      if (xEl) xEl.textContent = (counts.X || 0) + "명";
+      if (aEl) aEl.textContent = `제출 ${r.answeredCount || 0}명`;
+    }
+    // Chosung counters
+    if (st.activeGame === "chosung" && document.getElementById("rmsCsSub")) {
+      const sEl = document.getElementById("rmsCsSub"), oEl = document.getElementById("rmsCsOk");
+      if (sEl) sEl.textContent = String(r.submittedCount || 0);
+      if (oEl) oEl.textContent = String(r.correctCount || 0);
+    }
+    // autonext countdown numbers (mini stage + live panel)
+    document.querySelectorAll("#rmMiniStage .rms-autonext b[data-at], #rmLiveExtra .rl-autonext-num").forEach(function (b) {
+      const at = Number(b.dataset.at || 0);
+      if (at) b.textContent = Math.max(0, (at - serverNow()) / 1000).toFixed(1);
+    });
+    // balloon inflation
+    if (st.activeGame === "balloon") {
+      const pr = r.pressure || {};
+      const setB = function (id, pctId, val) {
+        const b = document.getElementById(id);
+        if (b) b.style.setProperty("--p", String(val));
+        const p = pctId && document.getElementById(pctId);
+        if (p) p.textContent = val + "%";
+      };
+      if (r.teamMode) { setB("rmsBalloonA", "rmsBalloonPctA", Math.round(pr.A || 0)); setB("rmsBalloonB", "rmsBalloonPctB", Math.round(pr.B || 0)); }
+      else setB("rmsBalloon", "rmsBalloonPct", Math.round(pr.ALL || 0));
+    }
+    // reaction 10s timer visibility & live
+    if (st.activeGame === "reaction" && document.getElementById("rmsReact")) {
+      const box = document.getElementById("rmsReact");
+      const big = document.getElementById("rmsReactBig");
+      const now = serverNow();
+      const hidden = now >= (r.hideAt || 0);
+      box.classList.toggle("hidden-t", hidden);
+      if (big) big.textContent = hidden ? "🙈" : Math.max(0, (now - (r.startedAt || now)) / 1000).toFixed(2);
+    }
+    // race / kart live runner positions
+    if ((st.activeGame === "race" || st.activeGame === "kart") && document.querySelectorAll("#rmMiniStage .rms-runner[data-cid]").length) {
+      document.querySelectorAll("#rmMiniStage .rms-runner[data-cid]").forEach(function (el) {
+        const cid = el.dataset.cid;
+        let prog = null;
+        if (st.activeGame === "race") {
+          const rc = (r.racers || []).find(function (x) { return x.clientId === cid; });
+          if (rc) prog = (Number(rc.progress) || 0) * 100;
+        } else {
+          const ps = (r.players || {})[cid];
+          if (ps) prog = Number(ps.progress) || 0;
+        }
+        if (prog != null) el.style.left = Math.min(100, Math.max(0, prog)) + "%";
+      });
+    }
+  }
+
   function remoteTick() {
     if (!state) return;
     updateNowAndButtons();
     updateLivePanel();
+    tickMiniStage();
   }
 
   // ------------------------------------------------------------------ boot

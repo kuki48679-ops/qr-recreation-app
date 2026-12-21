@@ -32,8 +32,8 @@
   const DRAFT_KEY = "qrrec_host_draft_v1";
   let draft = {
     clicker: { duration: 10 },
-    ox: { question: "", answer: "O", explain: "", category: "", deck: [], deckIndex: 0 },
-    chosung: { chosung: "", hint: "", answer: "" },
+    ox: { question: "", answer: "O", explain: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 10 },
+    chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
     decibel: { duration: 15 },
   };
@@ -148,11 +148,13 @@
     hostStage: $("hostStage"), danmakuLayer: $("danmakuLayer"), freeBoardLayer: $("freeBoardLayer"),
     countdownOverlay: $("countdownOverlay"),
     gamesGrid: $("gamesGrid"),
-    configPanel: $("configPanel"), winnerCountSeg: $("winnerCountSeg"),
+    configPanel: $("configPanel"), winnerCountSeg: $("winnerCountSeg"), winnerConfigBox: $("winnerConfigBox"), winnerConfigHint: $("winnerConfigHint"),
     excludeWinnersToggle: $("excludeWinnersToggle"), liveRoundControls: $("liveRoundControls"),
     btnStart: $("btnStart"), btnDeselect: $("btnDeselect"), btnResetWinners: $("btnResetWinners"),
     btnResetAll: $("btnResetAll"),
     progressMeta: $("progressMeta"), roundInfoNote: $("roundInfoNote"), sidebar: $("sidebar"),
+    btnGameSelect: $("btnGameSelect"), btnSettings: $("btnSettings"), btnSettingsClose: $("btnSettingsClose"), settingsBackdrop: $("settingsBackdrop"),
+    gameSelectModal: $("gameSelectModal"), hcbGameIcon: $("hcbGameIcon"), hcbGameName: $("hcbGameName"), hcbPhase: $("hcbPhase"),
     miniQr: $("miniQr"), footerJoinUrl: $("footerJoinUrl"), btnCopyJoin: $("btnCopyJoin"),
     participantChips: $("participantChips"),
     qrModal: $("qrModal"), qrModalImg: $("qrModalImg"), qrModalTitle: $("qrModalTitle"), qrModalUrl: $("qrModalUrl"), btnQrCopy: $("btnQrCopy"),
@@ -160,24 +162,50 @@
     remotePinBadge: $("remotePinBadge"), btnRemoteCopy: $("btnRemoteCopy"), btnRemoteOpen: $("btnRemoteOpen"),
   };
 
+  // ------------------------------------------------------------------ settings drawer · game select modal
+  function openSettings() { document.body.classList.add("settings-open"); }
+  function closeSettings() { document.body.classList.remove("settings-open"); }
+  function toggleSettings() { document.body.classList.toggle("settings-open"); }
+  function openGameSelectModal() {
+    if (els.gameSelectModal) els.gameSelectModal.classList.remove("hidden");
+    renderGamesActive();
+  }
+  function closeGameSelectModal() {
+    if (els.gameSelectModal) els.gameSelectModal.classList.add("hidden");
+  }
+
   // ------------------------------------------------------------------ init static UI
   function initStatic() {
     els.gamesGrid.innerHTML = GAMES.map(function (g) {
       return `<button type="button" class="game-card${g.key === "decibel" || g.key === "balloon" ? " special" : ""}" data-game="${g.key}">
         <span class="gc-ico">${g.icon}</span>
-        <span class="gc-name">${escapeHtml(g.name)}<span class="gc-tag">${escapeHtml(g.tag)}</span></span>
+        <span class="gc-body">
+          <span class="gc-name">${escapeHtml(g.name)}<span class="gc-tag">${escapeHtml(g.tag)}</span></span>
+          <span class="gc-desc">${escapeHtml(g.desc)}</span>
+        </span>
       </button>`;
     }).join("");
     els.gamesGrid.addEventListener("click", function (ev) {
       const btn = ev.target.closest(".game-card");
       if (!btn) return;
       const key = btn.dataset.game;
-      if (state && state.phase === "playing" && state.activeGame && state.activeGame !== key) {
-        if (!window.confirm("진행 중인 게임을 멈추고 다른 게임을 선택할까요?")) return;
+      if (state && (state.phase === "playing" || state.phase === "countdown") && state.activeGame && state.activeGame !== key) {
+        if (!window.confirm("진행 중인 게임을 멈추고 다른 게임으로 선택할까요?")) return;
       }
       rt.rpc("game:select", { game: key }).then(function (res) {
-        if (!res.ok) toast(res.message || "게임을 선택하지 못했어요.", "err");
+        if (!res.ok) { toast(res.message || "게임을 선택하지 못했어요.", "err"); return; }
+        closeGameSelectModal();
+        openSettings();
       }).catch(function (e) { toast(e.message, "err"); });
+    });
+
+    if (els.btnGameSelect) els.btnGameSelect.addEventListener("click", openGameSelectModal);
+    if (els.btnSettings) els.btnSettings.addEventListener("click", toggleSettings);
+    if (els.btnSettingsClose) els.btnSettingsClose.addEventListener("click", closeSettings);
+    if (els.settingsBackdrop) els.settingsBackdrop.addEventListener("click", closeSettings);
+    if (els.gameSelectModal) els.gameSelectModal.addEventListener("click", function (ev) { if (ev.target === els.gameSelectModal) closeGameSelectModal(); });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { closeGameSelectModal(); closeSettings(); }
     });
 
     els.modeIndividual.addEventListener("click", function () { setMode("individual"); });
@@ -506,8 +534,91 @@
       lastConfigKey = state.activeGame || "__none__";
       renderConfigPanel(state.activeGame);
     }
+    updateOxPointsControls();
+    updateChosungPointsControls();
     renderParticipantChips();
     updateProgressNote();
+  }
+
+  // ⭕❌ OX 포인트 모드 — 사이드바 OX 설정 패널용 포인트 순위 + 초기화 버튼
+  function oxPointsBoxHtml() {
+    return `<div class="ox-points-box" id="oxPointsBox">
+        <div class="opb-head">
+          <span class="opb-title">🏆 OX 포인트 순위</span>
+          <span class="opb-meta" id="oxPointsRounds">이번 세트 0문제 진행</span>
+        </div>
+        <div class="opb-rows" id="oxPointsTopRows"></div>
+        <div class="ox-autonext-row">
+          <button type="button" class="ox-autonext-toggle" id="oxAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
+          <span class="ox-autonext-sub">정답 공개 후 3.5초 뒤 다음 문제로 자동 넘김</span>
+        </div>
+        <button type="button" class="btn yellow block opb-reset" id="oxResetPointsBtn">🔄 OX 포인트 초기화 (새 세트 시작)</button>
+        <div class="small muted">정답 <b>+100P</b> · 빠른 정답 보너스 최대 <b>+50P</b> · 오답/미응답 0P — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
+      </div>`;
+  }
+
+  function updateOxPointsControls() {
+    if (!state) return;
+    const roundsEl = document.getElementById("oxPointsRounds");
+    if (!roundsEl) return;
+    roundsEl.textContent = `이번 세트 ${Number(state.oxRoundsPlayed) || 0}문제 진행`;
+    const anBtn = document.getElementById("oxAutoNextBtn");
+    if (anBtn) {
+      const on = !!state.oxAutoNext;
+      anBtn.textContent = `⏭️ 자동 다음 문제: ${on ? "ON" : "OFF"}`;
+      anBtn.classList.toggle("on", on);
+    }
+    const rowsEl = document.getElementById("oxPointsTopRows");
+    if (!rowsEl) return;
+    const ranking = (state.oxRanking || []).slice(0, 5);
+    const any = ranking.some(function (x) { return Number(x.points || 0) > 0; });
+    rowsEl.innerHTML = any ? ranking.map(function (x, i) {
+      return `<div class="opb-row ${i === 0 ? "top" : ""}">
+        <span class="opb-rank">${i + 1}</span>
+        <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
+      </div>`;
+    }).join("") : `<div class="opb-empty">아직 OX 포인트가 없어요. 정답을 맞히면 +100P~+150P!</div>`;
+  }
+
+  // 🔤 초성 포인트 모드 — 설정 패널용 포인트 순위 + 자동 넘김 토글 + 초기화 버튼
+  function chosungPointsBoxHtml() {
+    return `<div class="ox-points-box cs-points-box" id="chosungPointsBox">
+        <div class="opb-head">
+          <span class="opb-title">🏆 초성 포인트 순위</span>
+          <span class="opb-meta" id="chosungPointsRounds">이번 세트 0문제 진행</span>
+        </div>
+        <div class="opb-rows" id="chosungPointsTopRows"></div>
+        <div class="ox-autonext-row">
+          <button type="button" class="ox-autonext-toggle" id="chosungAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
+          <span class="ox-autonext-sub">정답 공개 후 3.5초 뒤 다음 문제로 자동 넘김</span>
+        </div>
+        <button type="button" class="btn yellow block opb-reset" id="chosungResetPointsBtn">🔄 초성 포인트 초기화</button>
+        <div class="small muted">빠른 정답 순으로 1위 <b>+150P</b> · 2위 <b>+120P</b> · 3위 <b>+100P</b> · 그 외 정답 <b>+80P</b> — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 참여!</div>
+      </div>`;
+  }
+
+  function updateChosungPointsControls() {
+    if (!state) return;
+    const roundsEl = document.getElementById("chosungPointsRounds");
+    if (roundsEl) roundsEl.textContent = `이번 세트 ${Number(state.chosungRoundsPlayed) || 0}문제 진행`;
+    const anBtn = document.getElementById("chosungAutoNextBtn");
+    if (anBtn) {
+      const on = !!state.chosungAutoNext;
+      anBtn.textContent = `⏭️ 자동 다음 문제: ${on ? "ON" : "OFF"}`;
+      anBtn.classList.toggle("on", on);
+    }
+    const rowsEl = document.getElementById("chosungPointsTopRows");
+    if (!rowsEl) return;
+    const ranking = (state.chosungRanking || []).slice(0, 5);
+    const any = ranking.some(function (x) { return Number(x.points || 0) > 0; });
+    rowsEl.innerHTML = any ? ranking.map(function (x, i) {
+      return `<div class="opb-row ${i === 0 ? "top" : ""}">
+        <span class="opb-rank">${i + 1}</span>
+        <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
+      </div>`;
+    }).join("") : `<div class="opb-empty">아직 초성 포인트가 없어요. 빠른 정답 1위 +150P!</div>`;
   }
 
   function renderGamesActive() {
@@ -524,9 +635,19 @@
       b.classList.toggle("active", Number(b.dataset.wc) === cfg.winnerCount);
     });
     els.excludeWinnersToggle.checked = !!cfg.excludeWinners;
+    const isLucky = state.activeGame === "lucky";
+    if (els.winnerConfigBox) els.winnerConfigBox.classList.toggle("hidden", !isLucky);
+    if (els.winnerConfigHint) els.winnerConfigHint.classList.toggle("hidden", isLucky);
     const phase = state.phase;
     const phaseLabel = { idle: "대기 중", countdown: "카운트다운", playing: "진행 중", ended: "종료" }[phase] || "대기 중";
     els.progressMeta.textContent = phaseLabel;
+    const gNow = state.activeGame ? GAME_MAP[state.activeGame] : null;
+    if (els.hcbGameIcon) els.hcbGameIcon.textContent = gNow ? gNow.icon : "🎯";
+    if (els.hcbGameName) els.hcbGameName.textContent = gNow ? gNow.name : "게임을 선택하세요";
+    if (els.hcbPhase) {
+      els.hcbPhase.textContent = phaseLabel;
+      els.hcbPhase.className = "hcb-phase " + (phase || "idle");
+    }
 
     const noGame = !state.activeGame;
     els.btnStart.disabled = noGame || phase === "countdown";
@@ -549,6 +670,8 @@
         bowling: "🎳 결과 확정", decibel: "📢 지금 종료", stroop: "🎨 결과 확정", clicker: "⚡ 지금 종료",
       };
       ctrlHtml = `<button type="button" class="btn yellow" data-control="finish">${labels[state.activeGame] || "⏹ 지금 종료"}</button>`;
+    } else if ((state.activeGame === "ox" || state.activeGame === "chosung") && phase === "ended" && state.round && state.round.autoNextAt) {
+      ctrlHtml = `<button type="button" class="btn red" data-control="cancel_auto">⏹ 자동 넘김 취소</button>`;
     }
     if (ctrlHtml !== lastRoundControlsHtml) {
       lastRoundControlsHtml = ctrlHtml;
@@ -563,14 +686,15 @@
       const parts = [];
       if (state.phase === "countdown") parts.push("⏳ <b>3초 카운트다운</b> 후 자동 시작됩니다.");
       else if (state.phase === "playing") parts.push("🟢 진행 중 — 결과 공개/종료 버튼으로 바로 마무리할 수 있어요.");
-      else if (state.phase === "ended") parts.push("🏁 라운드 종료 — 결과와 당첨자를 확인하세요.");
+      else if (state.phase === "ended") parts.push(state.activeGame === "lucky" ? "🏁 라운드 종료 — 결과와 당첨자를 확인하세요." : "🏁 라운드 종료 — 1~5등 결과를 확인하세요.");
       else parts.push("🎬 무대에 미리보기가 표시되고 있어요. 아래 <b>시작</b>을 누르면 3초 카운트다운 후 시작!");
       if (state.activeGame === "balloon") {
         const dur = (state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.balloon.duration;
-        parts.push(`현재 설정: <b>${dur}초</b> · 100% 팡! 또는 시간 종료 시 우승자 결정.`);
+        parts.push(`현재 설정: <b>${dur}초</b> · 100% 팡! 또는 시간 종료 시 1~5등 결정.`);
       }
       if (state.activeGame === "decibel") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.decibel.duration}초</b> · 최고 데시벨 Top 5 시상 · 마이크 또는 버튼 폴백.`);
-      if (state.activeGame === "ox") parts.push("정답 공개 시 가장 빠르게 정답을 고른 참가자가 당첨!");
+      if (state.activeGame === "ox") parts.push(`기본 <b>10초</b> 타이머 · 난이도 <b>하/중/상</b> · 정답 <b>+100P</b> + 빠른 정답 보너스 <b>최대 +50P</b> · 오답/미응답 0P · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.oxAutoNext ? "ON" : "OFF"} — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 OX 포인트로 겨뤄요!`);
+      if (state.activeGame === "chosung") parts.push(`난이도 <b>하/중/상</b> · 빠른 정답 순으로 <b>1위 +150P · 2위 +120P · 3위 +100P · 그 외 +80P</b> · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.chosungAutoNext ? "ON" : "OFF"} — 모두가 10문제 세트 끝까지 초성 포인트로 겨뤄요!`);
       if (state.activeGame === "clicker") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.clicker.duration}초</b>.`);
       if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출.`);
       if (state.activeGame === "lucky") parts.push("당첨 공이 배출되는 순서대로 당첨! '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.");
@@ -664,33 +788,29 @@
 
     if (key === "clicker") {
       html += durationControlHtml("clickerDur", [10, 30], draft.clicker.duration, 5, 180, "터치터치 시간");
-      html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>이 당첨! <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
+      html += `<div class="config-note">가장 많이 누른 <b>상위 5명(1~5등)</b>이 결과에 표시됩니다! <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
     } else if (key === "ox") {
       html += Q.oxConfigHtml("ox", draft.ox);
+      html += oxPointsBoxHtml();
     } else if (key === "chosung") {
-      html += `<label class="field-label" for="chosungChars">초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
-        <input type="text" id="chosungChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
-        <label class="field-label" for="chosungHint">힌트</label>
-        <input type="text" id="chosungHint" maxlength="90" placeholder="예: 대한민국의 수도" value="${escapeHtml(draft.chosung.hint)}">
-        <label class="field-label" for="chosungAnswer">정답</label>
-        <input type="text" id="chosungAnswer" maxlength="40" placeholder="예: 서울" value="${escapeHtml(draft.chosung.answer)}">
-        <div class="config-note">가장 먼저 정답을 제출한 <b>당첨 인원(1~3명)</b>이 당첨! 오타/띄어쓰기는 일부 허용(띄어쓰기 무시).</div>`;
+      html += Q.chosungConfigHtml("cs", draft.chosung);
+      html += chosungPointsBoxHtml();
     } else if (key === "balloon") {
       html += durationControlHtml("balloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180, "풍선 제한 시간");
-      html += `<div class="config-note">⏱ <b>${draft.balloon.duration}초</b> 카운트다운! 압력이 <b>100%</b>에 도달하면 즉시 💥팡!, 시간이 먼저 끝나면 그 시점의 <b>최종 압력/순위</b>로 우승자를 정합니다. 팀전에서는 두 팀 풍선이 경쟁해요.</div>`;
+      html += `<div class="config-note">⏱ <b>${draft.balloon.duration}초</b> 카운트다운! 압력이 <b>100%</b>에 도달하면 즉시 💥팡!, 시간이 먼저 끝나면 그 시점의 <b>최종 압력</b>으로 <b>상위 5명(1~5등)</b> 결과를 정합니다. 팀전에서는 두 팀 풍선이 경쟁해요.</div>`;
     } else if (key === "decibel") {
       html += durationControlHtml("decibelDur", [10, 15, 20], draft.decibel.duration, 5, 60, "데시벨 배틀 시간");
       html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
     } else {
       const notes = {
         lucky: "<b>로또 추첨기</b>가 당첨 공을 하나씩 배출! <b>당첨 인원</b>만큼 뽑히며, '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.",
-        reaction: "시작 후 <b>3초 동안 타이머 표시</b> → 사라짐 → 참가자들이 10.00초에 가장 가깝게 STOP! 상위 1~3등 당첨.",
+        reaction: "시작 후 <b>3초 동안 타이머 표시</b> → 사라짐 → 참가자들이 10.00초에 가장 가깝게 STOP! 상위 1~5등 결과 표시.",
         stroop: "총 <b>8문제</b>. 글자의 뜻이 아니라 <b>글자 색</b>과 같은 색 버튼을 누르세요. 완주 시간 + 오답당 1초 페널티로 순위 결정!",
-        race: "참가자 전원이 트랙을 달리고, 먼저 결승선을 통과한 <b>당첨 인원</b>이 당첨!",
-        dog: "<b>15초</b> 동안 마이크로 가장 크게 강아지를 부르거나, 조용한 환경에서는 🐶 버튼 연타로 도전! 상위 1~3명 당첨.",
+        race: "참가자 전원이 트랙을 달리고, 먼저 결승선을 통과한 <b>상위 5명(1~5등)</b> 결과를 보여줘요!",
+        dog: "<b>15초</b> 동안 마이크로 가장 크게 강아지를 부르거나, 조용한 환경에서는 🐶 버튼 연타로 도전! 상위 1~5등 결과 표시.",
         kart: "<b>3레인</b> 카트 레이스. 좌/우로 레인을 바꿔 💨부스터를 먹고 🪨장애물을 피하세요. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정.",
         snowball: "<b>20초 · 5번 던지기</b>. 꾹 눌러 충전 후 손을 떼어 발사! 움직이는 골든존(±4)에 맞히면 <b>40점</b>, 일반 존(±12)은 20점.",
-        bowling: "<b>3프레임</b> 스와이프/터치 볼링. 각 프레임 최대 2번 굴려 총 핀 수로 순위 결정! 상위 1~3명 당첨.",
+        bowling: "<b>3프레임</b> 스와이프/터치 볼링. 각 프레임 최대 2번 굴려 총 핀 수로 순위 결정! 상위 1~5등 결과 표시.",
       };
       html += `<div class="config-note">${notes[key] || escapeHtml(g.help)}</div>`;
     }
@@ -704,12 +824,38 @@
         onEdit: saveDraft,
         onRerender: function () { saveDraft(); renderConfigPanel("ox"); },
       });
+      const oxResetPts = document.getElementById("oxResetPointsBtn");
+      if (oxResetPts) oxResetPts.addEventListener("click", function () {
+        rt.rpc("ox:reset_points").then(function (res) {
+          toast(res.message || (res.ok ? "OX 포인트를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      const oxAutoBtn = document.getElementById("oxAutoNextBtn");
+      if (oxAutoBtn) oxAutoBtn.addEventListener("click", function () {
+        rt.rpc("ox:set_auto_next", { enabled: !(state && state.oxAutoNext) }).then(function (res) {
+          toast(res.message || (res.ok ? "자동 다음 문제 설정을 바꿨어요." : "변경 실패"), res.ok ? "ok" : "err", 1600);
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      updateOxPointsControls();
     }
     if (key === "chosung") {
-      const c = document.getElementById("chosungChars"), h = document.getElementById("chosungHint"), a = document.getElementById("chosungAnswer");
-      c.addEventListener("input", function () { draft.chosung.chosung = c.value.slice(0, 30); saveDraft(); });
-      h.addEventListener("input", function () { draft.chosung.hint = h.value.slice(0, 90); saveDraft(); });
-      a.addEventListener("input", function () { draft.chosung.answer = a.value.slice(0, 40); saveDraft(); });
+      Q.bindChosungConfig("cs", draft.chosung, {
+        onEdit: saveDraft,
+        onRerender: function () { saveDraft(); renderConfigPanel("chosung"); },
+      });
+      const csAutoBtn = document.getElementById("chosungAutoNextBtn");
+      if (csAutoBtn) csAutoBtn.addEventListener("click", function () {
+        rt.rpc("chosung:set_auto_next", { enabled: !(state && state.chosungAutoNext) }).then(function (res) {
+          toast(res.message || (res.ok ? "자동 다음 문제 설정을 바꿨어요." : "변경 실패"), res.ok ? "ok" : "err", 1600);
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      const csResetPts = document.getElementById("chosungResetPointsBtn");
+      if (csResetPts) csResetPts.addEventListener("click", function () {
+        rt.rpc("chosung:reset_points").then(function (res) {
+          toast(res.message || (res.ok ? "초성 포인트를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      updateChosungPointsControls();
     }
   }
 
@@ -728,7 +874,7 @@
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
     else if (key === "ox") cfg = Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
-    else if (key === "chosung") cfg = { chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer };
+    else if (key === "chosung") cfg = Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
       if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");
       else ensureAudio();
@@ -788,6 +934,7 @@
   function winnerStripHtml(round, st) {
     if (!round || !round.winners || !round.winners.length) return "";
     if (round.key === "decibel" || round.key === "lucky") return ""; // rendered inside the main stage body
+    if (round.key === "ox" || round.key === "chosung") return ""; // 1~5등은 무대 안 포인트 순위 보드(#gsOxRankBoard/#gsChosungRankBoard)가 표시
     if ((round.key === "kart" || round.key === "balloon") && round.winningTeam && round.winners.length > 3) {
       const names = round.winners.map(function (w) { return w.name; });
       return `<div class="winners-strip">
@@ -795,7 +942,7 @@
         <span class="feed-chip">${escapeHtml(names.slice(0, 10).join(", "))}${names.length > 10 ? " 외 " + (names.length - 10) + "명" : ""}</span>
       </div>`;
     }
-    return `<div class="winners-strip">` + round.winners.slice(0, 8).map(function (w, i) {
+    return `<div class="winners-strip">` + round.winners.slice(0, 5).map(function (w, i) {
       const extra = winnerExtra(w, round.key);
       return `<span class="winner-pill rank-${i + 1}">
         <span class="rank">${i + 1}</span>
@@ -900,8 +1047,23 @@
       timerHtml = defaultTimer();
       const revealed = r.revealed;
       const correct = r.answer;
-      const oxMeta = (r.category || r.deckPos) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : "";
-      bodyHtml = `<div class="gs-center">
+      const oxMeta = (r.category || r.deckPos || r.level) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : "";
+      const ranking = (st.oxRanking || []).slice(0, 5);
+      const granted = r.pointsAwarded || {};
+      const anyPts = (st.oxRanking || []).some(function (x) { return Number(x.points || 0) > 0; });
+      const setMeta = r.deckTotal ? `세트 ${r.deckPos || 0}/${r.deckTotal} 문제 · 누적 ${Number(st.oxRoundsPlayed) || 0}문제` : `누적 ${Number(st.oxRoundsPlayed) || 0}문제`;
+      const rankRows = (anyPts || revealed)
+        ? ranking.map(function (x, i) {
+            const gain = revealed ? Number(granted[x.clientId] || 0) : 0;
+            return `<div class="orr-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
+              <span class="orr-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+              <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+              ${revealed ? `<span class="orr-gain ${gain > 0 ? "plus" : "zero"}">${gain > 0 ? "+" + gain + "P" : "+0P"}</span>` : ""}
+              <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
+            </div>`;
+          }).join("")
+        : `<div class="orr-empty">아직 OX 포인트 기록이 없어요 · 첫 정답을 맞히면 +100P~+150P!</div>`;
+      bodyHtml = `<div class="gs-center gs-ox-center">
           ${oxMeta}
           <p class="ox-question">${escapeHtml(r.question)}</p>
           <div class="ox-grid">
@@ -917,21 +1079,51 @@
           </div>
           <div class="reaction-sub">${revealed ? `정답은 ${correct}! 정답자 ${r.correctCount != null ? r.correctCount : Object.values(r.answers || {}).filter(function (a) { return a.correct; }).length}명` : `제출 ${r.answeredCount}명 · 정답을 기다리는 중…`}</div>
           ${revealed && r.explain ? `<div class="ox-explain-box"><span class="oeb-tag">💡 해설</span><span class="oeb-text">${escapeHtml(r.explain)}</span></div>` : ""}
+          ${revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsOxAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+          ${r.setComplete ? `<div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등!</div>` : ""}
+          <div class="ox-rank-board" id="gsOxRankBoard">
+            <div class="orb-head"><span>🏆 OX 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${setMeta}</span></div>
+            <div class="orb-rows">${rankRows}</div>
+          </div>
         </div>`;
     }
 
     else if (key === "chosung") {
       timerHtml = defaultTimer();
       const subs = Object.entries(r.submissions || {}).sort(function (a, b) { return b[1].at - a[1].at; }).slice(0, 8);
-      bodyHtml = `<div class="gs-center">
+      const csMeta = (r.category || r.deckPos || r.level) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : "";
+      const csRanking = (st.chosungRanking || []).slice(0, 5);
+      const csGranted = r.pointsAwarded || {};
+      const csAnyPts = (st.chosungRanking || []).some(function (x) { return Number(x.points || 0) > 0; });
+      const csSetMeta = r.deckTotal ? `세트 ${r.deckPos || 0}/${r.deckTotal} 문제 · 누적 ${Number(st.chosungRoundsPlayed) || 0}문제` : `누적 ${Number(st.chosungRoundsPlayed) || 0}문제`;
+      const csRankRows = (csAnyPts || r.revealed)
+        ? csRanking.map(function (x, i) {
+            const gain = r.revealed ? Number(csGranted[x.clientId] || 0) : 0;
+            return `<div class="orr-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
+              <span class="orr-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+              <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+              ${r.revealed ? `<span class="orr-gain ${gain > 0 ? "plus" : "zero"}">${gain > 0 ? "+" + gain + "P" : "+0P"}</span>` : ""}
+              <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
+            </div>`;
+          }).join("")
+        : `<div class="orr-empty">아직 초성 포인트 기록이 없어요 · 빠른 정답 1위 +150P!</div>`;
+      bodyHtml = `<div class="gs-center gs-ox-center">
+          ${csMeta}
           <div class="chosung-chars">${escapeHtml(r.chosung)}</div>
           ${r.hint ? `<div class="chosung-hint">💡 ${escapeHtml(r.hint)}</div>` : ""}
           ${r.revealed ? `<div class="chosung-answer-box">정답: ${escapeHtml(r.answer || "")}</div>` : `<div class="reaction-count">제출 <b>${r.submittedCount}</b>명 · 정답 <b>${r.correctCount}</b>명</div>`}
           <div class="feed-row">${subs.map(function (it) {
             const cid = it[0], sub = it[1];
             const p = (st.players || []).find(function (x) { return x.id === cid; });
-            return `<span class="feed-chip ${sub.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(sub.text)} ${sub.correct ? "✓" : "…"}</span>`;
+            const gain = r.revealed ? Number(csGranted[cid] || 0) : 0;
+            return `<span class="feed-chip ${sub.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(sub.text)} ${sub.correct ? (r.revealed ? "✓ +" + gain + "P" : "✓") : "…"}</span>`;
           }).join("")}</div>
+          ${r.revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsChosungAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+          ${r.setComplete ? `<div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등!</div>` : ""}
+          <div class="ox-rank-board" id="gsChosungRankBoard">
+            <div class="orb-head"><span>🏆 초성 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${csSetMeta}</span></div>
+            <div class="orb-rows">${csRankRows}</div>
+          </div>
         </div>`;
     }
 
@@ -940,6 +1132,11 @@
       const totalW = r.totalWinners || 1;
       const revealed = r.winners || [];
       const ended = st.phase === "ended";
+      const revTimes = r.revealTimes || [];
+      const newestIdx = revealed.length - 1;
+      const newestAt = newestIdx >= 0 ? (r.startedAt || 0) + Number(revTimes[newestIdx] != null ? revTimes[newestIdx] : 0) : 0;
+      const newestAge = newestIdx >= 0 ? serverNow() - newestAt : 1e9;
+      const justDrawn = newestIdx >= 0 && newestAge >= -50 && newestAge < 1300;
       timerHtml = ended
         ? `<span class="gs-timer" style="color:var(--muted)">완료</span>`
         : `<span class="gs-timer" style="color:var(--pink-2)">🎱 ${revealed.length}/${totalW} 추첨</span>`;
@@ -956,8 +1153,9 @@
                 const w = revealed[i];
                 if (w) {
                   const num = w.drawNumber != null ? w.drawNumber : "?";
-                  return `<div class="lotto-slot revealed">
+                  return `<div class="lotto-slot revealed${justDrawn && i === newestIdx ? " just-drawn" : ""}">
                     <span class="ls-place">${i + 1}</span>
+                    ${justDrawn && i === newestIdx ? `<span class="ls-burst" aria-hidden="true"></span>` : ""}
                     ${Q.lottoNameBallHtml(num, w.name, "winner", "clamp(88px, 8.6vw, 128px)")}
                     <div class="ls-info">
                       <div class="ls-name">${escapeHtml(w.name)}</div>
@@ -1330,41 +1528,53 @@
       extra += 1;
     }
     const startedAt = r.startedAt;
+    const revealedAtMount = (r.winners || []).length;
     const ended = st.phase === "ended";
     const W = canvas.width, H = canvas.height;
-    const cx = W * 0.47, cy = H * 0.465;
-    const R = Math.min(W * 0.42, H * 0.42);
+    // Drum sits left-of-centre so the right-hand chute has room to eject balls toward the tray.
+    const cx = W * 0.42, cy = H * 0.485;
+    const R = Math.min(W * 0.34, H * 0.405);
     const n = balls.length;
     // Stage-projector sized balls: shrink a little as the drum gets busier.
     const ballRad = clamp(R * (0.225 - n * 0.003), R * 0.14, R * 0.198);
     const maxD = Math.max(12, R - ballRad - 8);
     const NAME_FONT = "'Pretendard', 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif";
+    const EJECT_MS = 1000;
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+    function easeOutBack(t) { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+
+    // Chute geometry (glowing exit tube on the right of the drum)
+    const chX = cx + R + 14, chY = cy + R * 0.42, chW = 112, chH = 36;
+    const mouthX = chX + chW - 10, mouthY = chY + chH / 2;
 
     function setFont(px) { ctx.font = "900 " + px.toFixed(1) + "px " + NAME_FONT; }
 
     // Auto-fit the participant's entry name inside the circular ball (1 or 2 lines).
-    function fitName(name) {
+    function fitName(name, rad) {
+      rad = rad || ballRad;
       const chars = Array.from(String(name == null ? "" : name).trim() || "★");
       const text = chars.join("");
-      const maxW = ballRad * 1.46;
-      let fs = ballRad * 0.78;
+      const maxW = rad * 1.46;
+      let fs = rad * 0.78;
       setFont(fs);
       if (ctx.measureText(text).width <= maxW) return { fs: fs, lines: [text] };
-      fs = ballRad * 0.62;
+      fs = rad * 0.62;
       setFont(fs);
-      while (fs > ballRad * 0.4 && ctx.measureText(text).width > maxW) {
-        fs -= ballRad * 0.03; setFont(fs);
+      while (fs > rad * 0.4 && ctx.measureText(text).width > maxW) {
+        fs -= rad * 0.03; setFont(fs);
       }
       if (ctx.measureText(text).width <= maxW) return { fs: fs, lines: [text] };
       // Long nickname: wrap onto 2 lines and fit those inside the ball.
       const mid = Math.ceil(chars.length / 2);
       const lines = [chars.slice(0, mid).join(""), chars.slice(mid).join("")];
-      const lineMaxW = ballRad * 1.34;
-      fs = ballRad * 0.56;
+      const lineMaxW = rad * 1.34;
+      fs = rad * 0.56;
       setFont(fs);
       function widest() { return Math.max(ctx.measureText(lines[0]).width, ctx.measureText(lines[1] || "").width); }
-      while (fs > ballRad * 0.18 && widest() > lineMaxW) {
-        fs -= ballRad * 0.025; setFont(fs);
+      while (fs > rad * 0.18 && widest() > lineMaxW) {
+        fs -= rad * 0.025; setFont(fs);
       }
       return { fs: fs, lines: lines.filter(function (s) { return s.length; }) };
     }
@@ -1372,9 +1582,17 @@
     // Pre-fit every ball's label once instead of measuring each frame.
     const fits = balls.map(function (b) { return b.decoy ? fitName("★") : fitName(b.name); });
 
-    function drawBall(x, y, rad, num, fit) {
+    function drawBall(x, y, rad, num, fit, glow) {
       const c = Q.lottoColor(num);
       ctx.save();
+      if (glow) {
+        const gl = ctx.createRadialGradient(x, y, rad * 0.55, x, y, rad * 1.55);
+        gl.addColorStop(0, "rgba(255,225,125,0.62)");
+        gl.addColorStop(0.55, "rgba(255,200,80,0.26)");
+        gl.addColorStop(1, "rgba(255,200,80,0)");
+        ctx.beginPath(); ctx.arc(x, y, rad * 1.55, 0, Math.PI * 2);
+        ctx.fillStyle = gl; ctx.fill();
+      }
       // contact shadow
       ctx.beginPath(); ctx.arc(x, y + rad * 0.2, rad * 0.96, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(0,0,0,0.30)"; ctx.fill();
@@ -1388,7 +1606,7 @@
       ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2);
       ctx.fillStyle = g; ctx.fill();
       // bright rim
-      ctx.lineWidth = Math.max(3, rad * 0.12); ctx.strokeStyle = "rgba(255,255,255,0.86)"; ctx.stroke();
+      ctx.lineWidth = Math.max(3, rad * 0.12); ctx.strokeStyle = glow ? "rgba(255,240,170,0.98)" : "rgba(255,255,255,0.86)"; ctx.stroke();
       ctx.beginPath(); ctx.arc(x, y, rad * 0.82, 0, Math.PI * 2);
       ctx.lineWidth = Math.max(1.5, rad * 0.035); ctx.strokeStyle = "rgba(255,255,255,0.20)"; ctx.stroke();
       // entry name: bold centered text with a crisp contrasting outline
@@ -1413,11 +1631,118 @@
       ctx.restore();
     }
 
+    // Latest drawn ball ejection state (only while the pop-out animation is running)
+    function currentEject() {
+      const ws = r.winners || [];
+      const times = r.revealTimes || [];
+      if (!ws.length || !times.length) return null;
+      const idx = ws.length - 1;
+      if (idx >= revealedAtMount && times[idx] == null) return null;
+      const at = startedAt + Number(times[idx] || 0);
+      const el = serverNow() - at;
+      if (el < -40 || el > EJECT_MS) return null;
+      return { w: ws[idx], el: Math.max(0, el), u: clamp(el / EJECT_MS, 0, 1) };
+    }
+
+    function drawChute(t, active) {
+      ctx.save();
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(chX, chY, chW, chH, 16);
+      else ctx.rect(chX, chY, chW, chH);
+      const tube = ctx.createLinearGradient(0, chY, 0, chY + chH);
+      tube.addColorStop(0, "rgba(30,40,86,0.94)");
+      tube.addColorStop(0.5, "rgba(12,18,46,0.94)");
+      tube.addColorStop(1, "rgba(30,40,86,0.94)");
+      ctx.fillStyle = tube; ctx.fill();
+      ctx.lineWidth = actionStroke(active);
+      ctx.strokeStyle = active ? "rgba(255,236,150,0.98)" : "rgba(255,216,77,0.78)";
+      ctx.stroke();
+      // glowing energy stripes rushing toward the exit
+      ctx.save(); ctx.clip();
+      for (let k = 0; k < 3; k++) {
+        const span = chW + 60;
+        const xx = chX - 40 + ((t * 220 + k * (span / 3)) % span);
+        const lg = ctx.createLinearGradient(xx, 0, xx + 36, 0);
+        lg.addColorStop(0, "rgba(255,236,150,0)");
+        lg.addColorStop(0.5, "rgba(255,236,150," + (active ? 0.75 : 0.42) + ")");
+        lg.addColorStop(1, "rgba(255,236,150,0)");
+        ctx.fillStyle = lg; ctx.fillRect(xx, chY + chH * 0.22, 36, chH * 0.56);
+      }
+      ctx.restore();
+      ctx.fillStyle = active ? "#fff7cf" : "#ffe698";
+      ctx.font = "900 21px Pretendard, 'Malgun Gothic', sans-serif";
+      ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.fillText("OUT ➜", chX + 14, chY + chH / 2 + 1);
+      // exit portal mouth
+      ctx.beginPath(); ctx.ellipse(chX + chW - 2, chY + chH / 2, 10, chH * 0.58, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(8,12,30,0.95)"; ctx.fill();
+      ctx.lineWidth = 5; ctx.strokeStyle = active ? "rgba(255,240,160,1)" : "rgba(255,216,77,0.85)"; ctx.stroke();
+      ctx.restore();
+    }
+    function actionStroke(active) { return active ? 7 : 5; }
+
+    function drawEject(eject) {
+      const u = eject.u, w = eject.w;
+      const P0 = { x: cx + R * 0.72, y: cy + R * 0.28 };
+      const P1 = { x: chX + 26, y: chY + chH / 2 };
+      const P2 = { x: chX + chW - 22, y: chY + chH / 2 };
+      const P3 = { x: W * 0.915, y: chY - 26 };
+      let x, y, scale, alpha = 1;
+      if (u < 0.26) {
+        const p = easeOutCubic(u / 0.26);
+        x = lerp(P0.x, P1.x, p); y = lerp(P0.y, P1.y, p);
+        scale = 0.8 + 0.12 * p;
+      } else if (u < 0.54) {
+        const p = (u - 0.26) / 0.28;
+        x = lerp(P1.x, P2.x, p); y = lerp(P1.y, P2.y, p);
+        scale = 0.92 + 0.1 * p;
+      } else if (u < 0.80) {
+        const p = (u - 0.54) / 0.26;
+        const e = easeOutBack(p);
+        x = lerp(P2.x, P3.x, e); y = lerp(P2.y, P3.y, e);
+        scale = 1.02 + 0.3 * Math.sin(Math.PI * Math.min(1, p * 1.12));
+      } else {
+        const p = (u - 0.80) / 0.20;
+        x = P3.x; y = P3.y - Math.sin(p * Math.PI) * 14;
+        scale = 1.24 - 0.08 * p;
+        alpha = 1 - p * 0.6;
+      }
+      // burst ring + sparkles at the chute mouth
+      if (u > 0.52) {
+        const bp = Math.min(1, (u - 0.52) / 0.36);
+        ctx.save();
+        for (let k = 0; k < 2; k++) {
+          const rr = ballRad * (0.72 + bp * (1.25 + k * 0.5));
+          ctx.beginPath(); ctx.arc(mouthX, mouthY, rr, 0, Math.PI * 2);
+          ctx.lineWidth = 8 - k * 3;
+          ctx.strokeStyle = "rgba(255,228,125," + Math.max(0, (0.82 - bp * 0.78 - k * 0.16)) + ")";
+          ctx.stroke();
+        }
+        for (let k = 0; k < 10; k++) {
+          const a = (k / 10) * Math.PI * 2 + 0.4;
+          const dist = ballRad * (0.55 + bp * 1.5);
+          const sx = mouthX + Math.cos(a) * dist;
+          const sy = mouthY + Math.sin(a) * dist * 0.82;
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(2, 7.5 * (1 - bp)), 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(255,238,155," + Math.max(0, (0.92 - bp * 0.92)) + ")"; ctx.fill();
+        }
+        ctx.restore();
+      }
+      const rad = ballRad * scale;
+      const fit = fitName(w.name || "★", rad);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      drawBall(x, y, rad, w.drawNumber, fit, true);
+      ctx.restore();
+    }
+
     function frame() {
       const stillCanvas = document.getElementById("lottoDrumCanvas");
       if (!stillCanvas) { lottoRaf = 0; return; }
       const t = (serverNow() - startedAt) / 1000;
       const speedScale = ended ? 0.22 : 1.0;
+      const eject = ended ? null : currentEject();
+      canvas.dataset.ejecting = eject ? "1" : "0";
       ctx.clearRect(0, 0, W, H);
 
       // machine stand + base
@@ -1472,23 +1797,12 @@
         const rad = maxD * ring * wob;
         const x = cx + Math.cos(ang) * rad;
         const y = cy + Math.sin(ang) * rad;
-        drawBall(x, y, ballRad, b.drawNumber, fits[i]);
+        drawBall(x, y, ballRad, b.drawNumber, fits[i], false);
       }
 
-      // shaft / chute to the right
-      ctx.save();
-      const chW = W * 0.13, chH = 32;
-      const chX = cx + R + 6, chY = cy + R * 0.42;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(chX, chY, chW, chH, 16);
-      else ctx.rect(chX, chY, chW, chH);
-      ctx.fillStyle = "rgba(8,12,32,0.86)"; ctx.fill();
-      ctx.strokeStyle = "rgba(255,216,77,0.7)"; ctx.lineWidth = 5; ctx.stroke();
-      ctx.fillStyle = "#ffe698";
-      ctx.font = "800 22px Pretendard, 'Malgun Gothic', sans-serif";
-      ctx.textAlign = "left"; ctx.textBaseline = "middle";
-      ctx.fillText("OUT ➜", chX + 18, chY + chH / 2 + 1);
-      ctx.restore();
+      // glowing exit chute + pop-out ejection animation toward the winner tray
+      drawChute(t, !!eject);
+      if (eject) drawEject(eject);
 
       lottoRaf = requestAnimationFrame(frame);
     }
@@ -1530,6 +1844,15 @@
         }
       }
     }
+
+    // Auto-next countdown (OX / 초성)
+    ["gsOxAutoNext", "gsChosungAutoNext"].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const box = el.closest(".gs-autonext-banner");
+      const at = box ? Number(box.dataset.at || 0) : 0;
+      if (at) el.textContent = Math.max(0, (at - serverNow()) / 1000).toFixed(1);
+    });
 
     // Snowball live moving target
     if (state.activeGame === "snowball" && state.round && !state.round.preview && state.phase === "playing") {

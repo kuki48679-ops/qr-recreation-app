@@ -48,6 +48,34 @@ def attach_errors(page, name, errors):
     page.on("console", on_console)
 
 
+def host_settings_open(host):
+    if not host.evaluate("document.body.classList.contains('settings-open')"):
+        host.click("#btnSettings")
+        host.wait_for_function("document.body.classList.contains('settings-open')", timeout=2500)
+
+
+def host_settings_close(host):
+    if host.evaluate("document.body.classList.contains('settings-open')"):
+        host.click("#btnSettingsClose")
+        host.wait_for_function("!document.body.classList.contains('settings-open')", timeout=2500)
+
+
+def reveal_if_playing(host, remote):
+    """아직 진행 중이면 리모컨 '정답 공개'를 누름 (데모 봇 전원 응답으로 이미 자동 공개된 경우는 건너뜀)"""
+    if host.evaluate("!!document.querySelector('.game-stage.gs-ended')"):
+        return
+    remote.evaluate("() => { const b = document.getElementById('rmRevealBtn'); if (b && !b.disabled) b.click(); }")
+
+
+def host_pick_game(host, key):
+    """🎮 게임 선택 모달에서 게임 선택 → 모달 닫힘 + ⚙️ 설정 드로어 열림"""
+    host.click("#btnGameSelect")
+    host.wait_for_selector("#gameSelectModal:not(.hidden)", timeout=2500)
+    host.click(f'#gameSelectModal .game-card[data-game="{key}"]')
+    host.wait_for_selector("#gameSelectModal", state="hidden", timeout=3000)
+    host.wait_for_function("document.body.classList.contains('settings-open')", timeout=2500)
+
+
 def main():
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(PORT), "--log-level", "warning"],
@@ -69,11 +97,37 @@ def main():
             attach_errors(remote, "remote", errors)
             attach_errors(aud, "audience", errors)
 
-            # 1. Host loads
+            # 1. Host loads — 클린 무대 레이아웃 + 🎮 게임 선택 모달 + ⚙️ 설정 드로어
             host.goto(BASE + "/host", wait_until="load")
-            host.wait_for_selector(".game-card")
-            assert host.locator(".game-card").count() == 13, "host game grid should have 13 games"
-            assert "13종" in host.locator(".side-head").nth(0).inner_text()
+            host.wait_for_selector("#hostControlBar")
+            host.wait_for_function("document.querySelector('#btnGameSelect').textContent.includes('게임 선택') && document.querySelector('#btnGameSelect').textContent.includes('13종')", timeout=3000)
+            assert host.locator("#sidebar").is_hidden(), "host sidebar should be hidden by default (clean stage)"
+            stage_box = host.locator(".stage-wrap").bounding_box()
+            assert stage_box and stage_box["width"] >= 1440 - 60, f"stage should fill viewport width: {stage_box}"
+            assert host.locator("#hcbGameName").inner_text() == "게임을 선택하세요"
+            assert host.locator("#btnSettings").is_visible() and host.locator("#btnStart").is_visible() and host.locator("#btnDeselect").is_visible()
+            # 🎮 전체 게임 선택 모달
+            host.click("#btnGameSelect")
+            host.wait_for_selector("#gameSelectModal:not(.hidden)", timeout=2500)
+            assert host.locator("#gameSelectModal .game-card").count() == 13, "game select modal should list 13 games"
+            assert "전체 게임 선택" in host.locator("#gameSelectModal .modal-head").inner_text()
+            assert host.locator("#gameSelectModal .game-card .gc-desc").count() == 13, "each game card should show a description"
+            assert all(len(t.strip()) > 0 for t in host.locator("#gameSelectModal .game-card .gc-desc").all_inner_texts()), "empty description in game modal"
+            assert host.locator("#gameSelectModal .game-card .gc-ico").count() == 13
+            host.screenshot(path=str(SHOTS / "host-game-select-modal.png"))
+            # 모달에서 게임 선택 → 모달 닫힘 + ⚙️ 설정 드로어 열림
+            host.click('#gameSelectModal .game-card[data-game="balloon"]')
+            host.wait_for_selector("#gameSelectModal", state="hidden", timeout=3000)
+            host.wait_for_function("document.body.classList.contains('settings-open')", timeout=2500)
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('풍선 제한 시간')", timeout=3000)
+            assert host.locator("#hcbGameName").inner_text() == "풍선 터뜨리기" and host.locator("#hcbPhase").inner_text() == "대기 중"
+            host_settings_close(host)
+            host.wait_for_function("!document.body.classList.contains('settings-open')", timeout=2000)
+            host.click("#btnGameSelect")
+            host.wait_for_selector("#gameSelectModal:not(.hidden)", timeout=2500)
+            assert host.locator('#gameSelectModal .game-card[data-game="balloon"].active').count() == 1, "modal should highlight the current game"
+            host.click('#gameSelectModal [data-close="gameSelectModal"]')
+            host.wait_for_selector("#gameSelectModal", state="hidden", timeout=2500)
             assert host.locator("#leaderboardList").count() == 0, "cumulative leaderboard card should be removed"
             assert host.locator("#btnResetScores").count() == 0, "score reset button should be removed"
             assert "실시간 순위" not in host.locator("body").inner_text(), "cumulative leaderboard title still present"
@@ -82,7 +136,7 @@ def main():
             assert arcade_host and arcade_host["count"] >= 32 and arcade_host["pe"] == "none" and arcade_host["z"] == "0" and arcade_host["pos"] == "fixed", f"host arcade backdrop wrong: {arcade_host}"
             assert "INSERT COIN" in arcade_host["ticker"] and "PRESS START" in arcade_host["ticker"], f"host marquee missing: {arcade_host}"
             assert host.evaluate("document.querySelectorAll('.stage-wrap .arcade-bg-stage .ab-emoji').length") >= 16, "host stage arcade emoji layer missing"
-            print("OK host loaded: 13 game cards, no cumulative leaderboard/score reset, arcade emoji backdrop + INSERT COIN marquee")
+            print("OK host loaded: clean stage (sidebar hidden) + 🎮 게임 선택 modal (13 games + descriptions) + ⚙️ 설정 드로어, arcade backdrop")
 
             # 2. Remote PIN login
             remote.goto(BASE + "/remote", wait_until="load")
@@ -96,15 +150,20 @@ def main():
             remote_body = remote.locator("body").inner_text()
             assert "전체 누적 순위" not in remote_body and "점수 초기화" not in remote_body, "remote still shows cumulative score UI"
             assert remote.locator("#rmLiveSection").count() == 1 and remote.locator("#rmRoundSection").count() == 1
+            assert remote.locator("#rmParticipantsSection").count() == 1 and "전체 참가자 명단" in remote.locator("#rmParticipantsSection").inner_text()
+            assert remote.locator("#rmMiniStageSection").is_hidden(), "remote 📺 라이브 플레잉 화면 should be hidden before a game starts"
             assert remote.evaluate("document.querySelectorAll('#arcadeBg .ab-emoji').length") >= 32, "remote arcade backdrop missing"
-            print("OK remote PIN login + 13 games, no cumulative leaderboard/score reset, arcade backdrop")
+            print("OK remote PIN login + 13 games, participant roster section, mini stage hidden, arcade backdrop")
 
             # 3. Demo mode ON via remote
             remote.click("#rmTDemo")
             host.wait_for_function("document.querySelector('#btnDemo').textContent.includes('OFF')", timeout=5000)
             host.wait_for_function("document.querySelectorAll('#participantChips .p-chip').length === 6", timeout=5000)
             assert host.locator("#participantChips .p-chip.demo").count() == 6
-            print("OK demo mode ON: 6 chips on host")
+            remote.wait_for_function("document.querySelectorAll('#rmParticipantsList .rm-part').length === 6", timeout=4000)
+            assert remote.locator("#rmParticipantsList .rm-part.demo").count() == 6
+            assert "접속 6명 / 누적 6명" in remote.locator("#rmParticipantsMeta").inner_text(), remote.locator("#rmParticipantsMeta").inner_text()
+            print("OK demo mode ON: 6 chips on host + remote 👥 명단 6명 (🤖 시연)")
 
             # 4. Audience join
             aud.goto(BASE + "/join", wait_until="load")
@@ -120,11 +179,25 @@ def main():
             assert aud.locator("#chatDock:not(.hidden)").count() == 1
             assert aud.locator("#ascScore").count() == 0, "audience cumulative score display should be removed"
             assert "내 점수" not in aud.locator(".aud-status-card").inner_text(), "audience 내 점수 label still shown"
+            remote.wait_for_function("document.querySelectorAll('#rmParticipantsList .rm-part').length === 7", timeout=4000)
+            roster_txt = remote.locator("#rmParticipantsList").inner_text()
+            assert "UI테스터" in roster_txt and "하늘" in roster_txt and "별빛" in roster_txt, f"remote roster missing participants: {roster_txt}"
+            assert "접속 7명 / 누적 7명" in remote.locator("#rmParticipantsMeta").inner_text(), remote.locator("#rmParticipantsMeta").inner_text()
+            assert remote.locator("#rmParticipantsList .rm-part.demo").count() == 6 and remote.locator("#rmParticipantsList .rm-part.online").count() == 7
+            collapse_ok = remote.evaluate("""() => { const l = document.getElementById('rmParticipantsList'); const btn = document.getElementById('rmParticipantsToggle'); btn.click(); const c = l.classList.contains('collapsed'); btn.click(); return c && !l.classList.contains('collapsed'); }""")
+            assert collapse_ok, "roster collapse toggle should collapse/expand the list"
+            remote.screenshot(path=str(SHOTS / "remote-roster.png"))
             print("OK audience joined, own lotto ball visible (no 내 점수):", aud.locator("#audMyLottoBar").inner_text().replace("\n", " / "))
+            print("OK remote 👥 전체 참가자 명단: 7명 (접속 7 / 누적 7), 🤖 시연·온라인 표시 + 접기 토글")
 
-            # 5. Balloon config presets & countdown
+            # 5. Balloon config presets & countdown (⚙️ 설정 드로어 + 비-럭키 게임은 당첨 인원 숨김)
             remote.click('.remote-game-btn[data-game="balloon"]')
+            host_settings_open(host)
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('풍선 제한 시간')", timeout=4000)
+            assert host.locator("#winnerConfigBox").is_hidden(), "당첨 인원 controls should be hidden for non-lucky games on host"
+            assert host.locator("#winnerConfigHint").is_visible(), "non-lucky hint should explain 1~5등 on host"
+            assert remote.locator("#rmWinnerConfigBox").is_hidden(), "당첨 인원 controls should be hidden for non-lucky games on remote"
+            assert remote.locator("#rmWinnerConfigHint").is_visible()
             preset_texts = host.locator("#balloonDurPresets .preset-chip").all_inner_texts()
             assert preset_texts == ["15초", "20초", "30초", "40초", "60초"], f"host balloon presets wrong: {preset_texts}"
             assert host.locator("#balloonDurPresets .preset-chip.active").inner_text() == "30초", "default balloon should be 30초"
@@ -138,7 +211,9 @@ def main():
             assert remote.locator("#rmBalloonDurPresets .preset-chip.active").count() == 0
             remote.click('#rmBalloonDurPresets .preset-chip[data-sec="40"]')
             assert remote.locator("#rmBalloonDurCustom").input_value() == "40"
-            print("OK balloon presets 15/20/30/40/60 + custom input")
+            assert "상위 5명(1~5등)" in host.locator("#configPanel").inner_text(), "balloon config note should mention 1~5등"
+            host_settings_close(host)
+            print("OK balloon presets 15/20/30/40/60 + custom input · 비-럭키 게임은 당첨 인원/제외 숨김")
 
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
@@ -154,7 +229,12 @@ def main():
             assert "후 시작" in remote.locator("#rnState").inner_text()
             assert "카운트다운 3·2·1" in remote.locator("#rmLiveBadge").inner_text()
             assert remote.locator("#rmRoundResults .rrl-row").count() == 0
-            print("OK countdown overlay visible on host + audience, remote shows COUNTDOWN")
+            # 📺 리모컨 라이브 미니 무대: 카운트다운 3·2·1·START! 오버레이
+            remote.wait_for_selector("#rmMiniStageSection:not(.hidden)", timeout=2000)
+            remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
+            assert "START!" in remote.locator("#rmMiniStage").inner_text() and "풍선" in remote.locator("#rmMiniStage").inner_text()
+            remote.screenshot(path=str(SHOTS / "remote-mini-countdown.png"))
+            print("OK countdown overlay visible on host + audience, remote shows COUNTDOWN + 📺 미니 무대 카운트다운")
 
             host.wait_for_selector('.game-stage[data-game="balloon"]', timeout=6000)
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
@@ -186,6 +266,10 @@ def main():
             assert "풍선 압력" in balloon_chips and "%" in balloon_chips, f"remote balloon live chips wrong: {balloon_chips}"
             # demo pumps should raise pressure
             host.wait_for_function("parseInt(document.querySelector('#hostStage .balloon-pressure-big, #hostStage .balloon-col .balloon-pressure-big')?.textContent || '0', 10) > 0", timeout=5000)
+            # 📺 리모컨 미니 무대: 부풀어 오르는 풍선 + 실시간 %
+            remote.wait_for_selector("#rmMiniStage .rms-balloon", timeout=3000)
+            remote.wait_for_function("document.getElementById('rmsBalloon')?.style.getPropertyValue('--p') !== '' && document.getElementById('rmsBalloonPct')?.textContent.includes('%')", timeout=3000)
+            assert "풍선 터뜨리기" in remote.locator("#rmMiniStage").inner_text()
             # remote round results (live 1~5등) with pump metric
             remote.wait_for_function("document.querySelectorAll('#rmRoundResults .rrl-row').length >= 1", timeout=4000)
             assert "펌프" in remote.locator("#rmRoundResults").inner_text()
@@ -198,9 +282,10 @@ def main():
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
-            assert remote.locator("#rmRoundResults .rrl-row.winner").count() >= 1, "remote ended round should mark winner badge"
+            assert remote.locator("#rmRoundResults .rrl-row.winner").count() >= 1, "remote ended round should highlight top rows"
             winner_text = remote.locator("#rmRoundResults .rrl-row.winner").first.inner_text()
-            assert "🏆 당첨" in winner_text and "+" not in winner_text, f"remote winner badge should be 🏆 당첨 without +점수: {winner_text}"
+            assert winner_text.strip().startswith("1") and "🏆 당첨" not in winner_text and "+" not in winner_text, f"non-lucky round result should show 1~5등 without 당첨 badge/points: {winner_text}"
+            assert remote.locator("#rmMiniStage .rms-ended-ribbon").count() == 1, "remote mini stage should show ended ribbon"
             assert remote.locator("#rmRoundSummary").is_visible(), "remote ended round summary should be visible"
             assert "+100점" not in remote.locator("#rmRoundSummary").inner_text(), "team/round summary should not show +점수"
             remote.screenshot(path=str(SHOTS / "remote-balloon-results.png"))
@@ -214,20 +299,35 @@ def main():
             print("OK balloon ended: own rank card shown (", my_rank_balloon.replace("\n", " / "), ") and normal header/chat restored")
             print("OK remote stop ended balloon round + remote shows round result (1~5등)")
 
-            # 6. Lucky draw lotto machine (3 winners)
+            # 6. Lucky draw lotto machine (3 winners) — 당첨 인원/제외는 럭키 드로우에서만 표시
             remote.click('.remote-game-btn[data-game="lucky"]')
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('럭키 드로우')", timeout=3000)
+            remote.wait_for_function("!document.getElementById('rmWinnerConfigBox').classList.contains('hidden')", timeout=3000)
+            assert remote.locator("#rmWinnerConfigBox").is_visible() and remote.locator("#rmWinnerConfigHint").is_hidden()
             remote.click('#rmWinnerSeg button[data-wc="3"]')
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
             host.wait_for_selector("#lottoDrumCanvas", timeout=7000)
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
-            aud.wait_for_selector("#audLottoRing", timeout=5000)
+            # 🔤 큰 추첨함 캔버스 (참가자 폰에서 훨씬 커진 92vw 추첨함)
+            aud.wait_for_selector("#audLottoCanvas", timeout=5000)
+            aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
+            aud_chamber = aud.evaluate("""() => { const c = document.getElementById('audLottoCanvas').getBoundingClientRect(); return { w: Math.round(c.width), h: Math.round(c.height), sw: document.documentElement.scrollWidth, iw: window.innerWidth }; }""")
+            assert aud_chamber["w"] >= 300 and aud_chamber["h"] >= 300, f"audience lucky chamber should be much bigger: {aud_chamber}"
+            assert aud_chamber["sw"] <= aud_chamber["iw"], f"audience lucky chamber overflow: {aud_chamber}"
+            assert aud.locator("#audLottoDrumWrap canvas#audLottoCanvas").count() == 1
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
             remote.wait_for_function("document.querySelector('#rnPhase').textContent === 'PLAYING'", timeout=3000)
+            remote.wait_for_selector("#rmMiniStage .rms-lotto", timeout=3000)
+            assert "럭키 드로우" in remote.locator("#rmMiniStage").inner_text()
             host.wait_for_selector(".lotto-slot.revealed", timeout=7000)
+            # 🎱 뽑혀 나오는 모션: host·audience 캔버스 data-ejecting=1 + 방금 뽑힌 슬롯 just-drawn
+            host.wait_for_function("document.getElementById('lottoDrumCanvas')?.dataset.ejecting === '1'", timeout=2500)
+            aud.wait_for_function("document.getElementById('audLottoCanvas')?.dataset.ejecting === '1'", timeout=2500)
+            assert host.locator(".lotto-slot.just-drawn .lotto-ball").count() == 1, "newest revealed slot should animate with just-drawn"
             host.screenshot(path=str(SHOTS / "host-lucky-lotto.png"))
             aud.screenshot(path=str(SHOTS / "audience-lucky-suspense.png"))
+            print("OK lucky pop-out: host/audience canvas data-ejecting=1 + just-drawn slot + big audience chamber ({:.0f}x{:.0f})".format(aud_chamber["w"], aud_chamber["h"]))
             # wait for all 3 slot reveals + end
             host.wait_for_function("document.querySelectorAll('.lotto-slot.revealed').length === 3", timeout=9000)
             host.wait_for_selector(".game-stage.gs-ended", timeout=7000)
@@ -253,12 +353,17 @@ def main():
             aud.screenshot(path=str(SHOTS / "audience-lucky-ended.png"))
             print("OK lucky lotto machine: 3 balls revealed into tray + audience results")
 
-            # 7. 터치터치(clicker): rename + 10/30s presets + custom + actual tap on audience
-            assert "터치터치" in host.locator('.game-card[data-game="clicker"]').inner_text()
-            assert "광클" not in host.locator(".games-grid").inner_text()
-            remote.click('.remote-game-btn[data-game="clicker"]')
+            # 7. 터치터치(clicker): host 🎮 게임 선택 모달로 선택 + 10/30s presets + custom + actual tap on audience
+            host.click("#btnGameSelect")
+            host.wait_for_selector("#gameSelectModal:not(.hidden)", timeout=2500)
+            assert "터치터치" in host.locator('#gameSelectModal .game-card[data-game="clicker"]').inner_text()
+            assert "광클" not in host.locator("#gameSelectModal").inner_text()
+            host.click('#gameSelectModal .game-card[data-game="clicker"]')
+            host.wait_for_selector("#gameSelectModal", state="hidden", timeout=3000)
+            host.wait_for_function("document.body.classList.contains('settings-open')", timeout=2500)
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('터치터치 시간')", timeout=3000)
             assert "터치터치" in host.locator(".config-title").inner_text()
+            assert "상위 5명(1~5등)" in host.locator("#configPanel").inner_text(), "clicker note should mention 1~5등"
             host_clicker_presets = host.locator("#clickerDurPresets .preset-chip").all_inner_texts()
             assert host_clicker_presets == ["10초", "30초"], f"host clicker presets wrong: {host_clicker_presets}"
             assert host.locator("#clickerDurPresets .preset-chip.active").inner_text() == "10초", "default clicker duration should be 10초"
@@ -276,9 +381,13 @@ def main():
             assert remote.locator("#rmClickerDurCustom").input_value() == "5"
             remote.click('#rmClickerDurPresets .preset-chip[data-sec="10"]')
             assert remote.locator("#rmClickerDurCustom").input_value() == "10"
-            print("OK 터치터치 rename + 10/30초 presets + custom 5~180초 on host & remote")
+            host_settings_close(host)
+            print("OK 터치터치: host 모달 선택 + 10/30초 presets + custom 5~180초 on host & remote")
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            remote.wait_for_selector("#rmMiniStageSection:not(.hidden)", timeout=2000)
+            remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
+            assert "START!" in remote.locator("#rmMiniStage").inner_text()
             aud.wait_for_selector("#btnAudClick", timeout=7000)
             # full-screen game mode during 터치터치 playing
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
@@ -287,6 +396,8 @@ def main():
             assert clicker_layout["btnH"] >= 240, f"tap pad should fill the screen: {clicker_layout}"
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
+            remote.wait_for_selector("#rmMiniStage .rms-bar-row", timeout=3000)
+            assert "터치터치" in remote.locator("#rmMiniStage").inner_text()
             for _ in range(4):
                 aud.locator("#btnAudClick").tap()
             aud.wait_for_function("parseInt(document.querySelector('#audClickCount').textContent, 10) >= 4", timeout=2000)
@@ -297,7 +408,7 @@ def main():
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
             c_res = remote.locator("#rmRoundResults").inner_text()
-            assert "회" in c_res and "🏆 당첨" in c_res and "+" not in c_res, f"remote clicker round result wrong (click count + 🏆 당첨, no points): {c_res}"
+            assert "회" in c_res and "🏆 당첨" not in c_res and "+" not in c_res, f"remote clicker round result should show 1~5등 (no 당첨 badge/points): {c_res}"
             assert "+100" not in host.locator(".winners-strip").inner_text(), "host clicker winner strip should not show +점수"
             aud.wait_for_selector("#audMyRank", timeout=4000)
             clicker_rank_text = aud.locator("#audMyRank").inner_text()
@@ -305,17 +416,23 @@ def main():
             aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=2000)
             assert aud.locator("#chatDock").is_visible(), "chat dock should return after clicker ended"
             print("OK clicker ended: own rank card (", clicker_rank_text.replace("\n", " / "), ")")
-            print("OK 터치터치: audience taps reach host stage, remote result shows clicks + 🏆 당첨 (no points), remote stop")
+            print("OK 터치터치: audience taps reach host stage, remote mini stage bar race, result 1~5등 (no 당첨 badge/points), remote stop")
 
-            # 8. OX quiz: categorized 10-question bank on host & remote + custom edit + reveal + explanation
-            remote.click('.remote-game-btn[data-game="ox"]')
+            # 8. ⭕❌ OX: 카테고리(6) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
+            host_pick_game(host, "ox")
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('OX 문제 카테고리')", timeout=3000)
             assert host.locator("#oxCatRow .ox-cat-pill").count() == 6, "host OX should list 6 categories"
-            # host: category click loads a 10-question deck, auto-fills question/answer/explain + next/pills/shuffle
+            assert host.locator("#oxLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"], "host OX difficulty selector wrong"
+            assert host.locator("#oxDurPresets .preset-chip").all_inner_texts() == ["5초", "10초", "15초", "20초"]
+            assert host.locator("#oxDurPresets .preset-chip.active").inner_text() == "10초", "OX default duration should be 10초"
+            assert host.locator("#oxDurCustom").input_value() == "10"
+            assert host.locator("#oxAutoNextBtn").inner_text() == "⏭️ 자동 다음 문제: ON", "OX auto-next should default ON"
+            assert host.locator("#oxResetPointsBtn").inner_text() == "🔄 OX 포인트 초기화 (새 세트 시작)"
             host.click('#oxCatRow .ox-cat-pill[data-ox-cat="family"]')
             host.wait_for_selector("#oxDeckPills .ox-q-pill", timeout=2500)
             assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, "host OX deck should have 10 questions"
             assert "1/10" in host.locator(".ox-deck-info").inner_text()
+            assert host.locator("#oxQLv").inner_text().startswith("난이도 ")
             assert (host.locator("#oxQuestion").input_value() or "").strip() and (host.locator("#oxExplain").input_value() or "").strip()
             host.click("#oxNextBtn")
             host.wait_for_function("document.querySelector('#oxDeckPills .ox-q-pill.active')?.textContent === '2'", timeout=2500)
@@ -324,13 +441,31 @@ def main():
             host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('5/10')", timeout=2500)
             host.click("#oxDeckShuffle")
             host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
-            print("OK OX host: 6 category pills, 10-question deck, next button, 1~10 pills, shuffle")
+            # 난이도 필터: 하/중/상 각각 10문제 덱 + 난이도 배지
+            for lv in ("하", "중", "상"):
+                host.click(f'#oxLevelRow .ox-lv-pill[data-ox-lv="{lv}"]')
+                host.wait_for_function(f"document.querySelector('#oxQLv')?.textContent === '난이도 {lv}'", timeout=2500)
+                assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, f"OX difficulty {lv} deck should have 10 questions"
+                assert f"난이도 {lv}" in host.locator(".ox-deck-info").inner_text(), host.locator(".ox-deck-info").inner_text()
+            host.click('#oxLevelRow .ox-lv-pill[data-ox-lv="전체"]')
+            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('/10')", timeout=2500)
+            host.screenshot(path=str(SHOTS / "host-ox-config.png"))
+            host_settings_close(host)
+            print("OK OX host: 6 categories + difficulty(전체/하/중/상) 10문제 덱, 10초 프리셋, 자동 다음 문제 ON, 포인트 초기화 버튼")
 
             assert remote.locator("#rmOxCatRow .ox-cat-pill").count() == 6, "remote OX should list 6 categories"
+            assert remote.locator("#rmOxLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"]
+            assert remote.locator("#rmOxDurPresets .preset-chip.active").inner_text() == "10초"
+            assert remote.locator("#rmOxAutoNextBtn").inner_text() == "⏭️ 자동 다음 문제: ON"
             remote.click('#rmOxCatRow .ox-cat-pill[data-ox-cat="nonsense"]')
             remote.wait_for_selector("#rmOxDeckPills .ox-q-pill", timeout=2500)
             assert remote.locator("#rmOxDeckPills .ox-q-pill").count() == 10, "remote OX deck should have 10 questions"
             assert "넌센스" in remote.locator("#rmOxCatRow .ox-cat-pill.active").inner_text()
+            # 원격에서도 난이도 '중' 선택 → 10문제 덱 + 난이도 배지
+            remote.click('#rmOxLevelRow .ox-lv-pill[data-ox-lv="중"]')
+            remote.wait_for_function("document.querySelector('#rmOxQLv')?.textContent === '난이도 중'", timeout=2500)
+            assert remote.locator("#rmOxDeckPills .ox-q-pill").count() == 10
+            assert "난이도 중" in remote.locator(".ox-deck-info").inner_text()
             q1 = remote.locator("#rmOxQuestion").input_value()
             ex1 = remote.locator("#rmOxExplain").input_value()
             assert q1.strip() and ex1.strip(), "selecting a category should auto-fill question + answer + explanation"
@@ -345,49 +480,111 @@ def main():
             deck_ex = remote.locator("#rmOxExplain").input_value().strip()
             deck_ans = remote.locator("#rmOxAnsSeg button.active").get_attribute("data-ans")
             assert deck_ans in ("O", "X"), "deck question should auto-fill the answer"
-            print("OK OX remote: category deck, next question, 1~10 pills — using deck question 8/10 (answer", deck_ans + ")")
+            print("OK OX remote: 난이도 '중' 10문제 덱 + next/pills — 8/10 문제 사용 (정답", deck_ans + ")")
 
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
+            assert "START!" in remote.locator("#rmMiniStage").inner_text()
             aud.wait_for_selector("#btnOxO", timeout=7000)
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
             ox_layout = aud.evaluate("""() => { const o = document.getElementById('btnOxO').getBoundingClientRect(); return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, oxH: Math.round(o.height), chat: getComputedStyle(document.getElementById('chatDock')).display }; }""")
             assert ox_layout["chat"] == "none" and ox_layout["sw"] <= ox_layout["iw"] and ox_layout["oxH"] >= 200, f"OX game mode layout wrong: {ox_layout}"
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
-            host.wait_for_function("document.querySelector('.ox-cat-badge')?.textContent.includes('넌센스')", timeout=4000)
-            assert "8/10" in host.locator(".ox-deck-badge").inner_text(), host.locator(".ox-deck-badge").inner_text()
-            assert deck_q in host.locator(".ox-question").inner_text()
-            assert host.locator(".ox-explain-box").count() == 0, "explanation should only appear after reveal on host"
-            remote.wait_for_function("document.querySelector('.rl-ox-cat')?.textContent.includes('넌센스')", timeout=4000)
-            remote.wait_for_function("(document.querySelector('.rl-ox-q')?.textContent || '').length > 3", timeout=4000)
-            assert remote.locator(".rl-ox-explain").count() == 0, "explanation should only appear after reveal on remote"
-            aud.locate = None
+            # 10초 타이머 안에 끝나도록 스냅샷 한 번에 확인: 카테고리·8/10·난이도 중 배지·질문·10초 타이머·미니 무대
+            host_snap = host.evaluate("""() => ({
+              cat: document.querySelector('.ox-cat-badge')?.textContent || '',
+              lv: document.querySelector('.ox-level-badge')?.textContent || '',
+              deck: document.querySelector('.ox-deck-badge')?.textContent || '',
+              q: document.querySelector('.ox-question')?.textContent || '',
+              expl: document.querySelectorAll('.ox-explain-box').length,
+              timer: document.querySelector('#gsTimer')?.textContent || ''
+            })""")
+            assert "넌센스" in host_snap["cat"], host_snap
+            assert "8/10" in host_snap["deck"], host_snap
+            assert host_snap["lv"] == "난이도 중", f"host OX should show 난이도 중 badge: {host_snap}"
+            assert deck_q in host_snap["q"], f"host OX question mismatch: {host_snap['q']}"
+            assert host_snap["expl"] == 0, "explanation should only appear after reveal on host"
+            assert host_snap["timer"] in ("10초", "9초", "8초"), f"OX timer should start from 10s: {host_snap['timer']}"
+            remote_snap = remote.evaluate("""() => ({
+              q: document.querySelector('#rmMiniStage .rms-ox-q')?.innerText || '',
+              mini: document.querySelector('#rmMiniStage')?.innerText || '',
+              timer: document.querySelector('#rmsTimerBig')?.textContent || '',
+              expl: document.querySelectorAll('.rl-ox-explain').length,
+              lq: document.querySelector('.rl-ox-q')?.innerText || ''
+            })""")
+            assert deck_q in remote_snap["q"], f"remote mini stage question missing: {remote_snap}"
+            assert "난이도 중" in remote_snap["mini"] and "8/10" in remote_snap["mini"], remote_snap
+            assert remote_snap["timer"] in ("10초", "9초", "8초"), f"remote mini timer should start from 10s: {remote_snap['timer']}"
+            assert remote_snap["expl"] == 0, "explanation should only appear after reveal on remote"
+            assert len(remote_snap["lq"]) > 3
+            aud.wait_for_function("document.querySelector('#audOxPointsBar') && document.querySelector('.ox-level-badge.lv-중')", timeout=2000)
+            host.screenshot(path=str(SHOTS / "host-ox-playing.png"))
             aud_btn = aud.locator("#btnOxX" if deck_ans == "X" else "#btnOxO")
             aud_btn.tap()
             aud.wait_for_selector("#btnOx%s.selected" % deck_ans, timeout=3000)
             assert aud_btn.is_disabled()
             assert "완료" in aud.locator("#audOxMsg").inner_text()
             aud.screenshot(path=str(SHOTS / "audience-ox.png"))
-            remote.click("#rmRevealBtn")
+            reveal_if_playing(host, remote)
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
-            assert "정답을 공개" in remote.locator("#rmRevealBtn").inner_text() or remote.locator("#rmRevealBtn").is_disabled()
-            host.wait_for_selector(".ox-explain-box", timeout=3000)
-            assert deck_ex in host.locator(".ox-explain-box").inner_text(), f"host explanation missing: {host.locator('.ox-explain-box').inner_text()}"
-            remote.wait_for_function("(document.querySelector('.rl-ox-explain')?.textContent || '').includes(" + json.dumps(deck_ex) + ")", timeout=4000)
-            assert "정답은" in remote.locator(".rl-ox-ans").inner_text()
-            ox_res = remote.locator("#rmRoundResults").inner_text()
-            assert "🏆 당첨" in ox_res and "+" not in ox_res, f"remote OX round result wrong: {ox_res}"
+            # 3.5초 뒤 자동으로 다음 문제(9/10)로 넘어가므로 공개 직후 한 번에 빠르게 확인
+            host_snap = host.evaluate("""() => ({
+              expl: document.querySelector('.ox-explain-box')?.innerText || '',
+              banner: document.querySelector('.gs-autonext-banner')?.innerText || '',
+              rank: document.querySelector('#gsOxRankBoard')?.innerText || ''
+            })""")
+            assert deck_ex in host_snap["expl"], f"host explanation missing: {host_snap['expl']}"
+            assert "자동 다음 문제" in host_snap["banner"], f"host auto-next banner missing: {host_snap['banner']}"
+            assert "OX 포인트 순위" in host_snap["rank"], f"host OX rank board missing: {host_snap['rank']}"
+            remote_snap = remote.evaluate("""() => ({
+              expl: document.querySelector('.rl-ox-explain')?.innerText || '',
+              ans: document.querySelector('.rl-ox-ans')?.innerText || '',
+              auto: document.querySelectorAll('.rl-autonext').length,
+              board: document.querySelector('#rmOxPointsBoard')?.innerText || '',
+              res: document.querySelector('#rmRoundResults')?.innerText || '',
+              mini: document.querySelector('#rmMiniStage')?.innerText || '',
+              miniAuto: document.querySelectorAll('#rmMiniStage .rms-autonext').length
+            })""")
+            assert deck_ex in remote_snap["expl"], f"remote explanation missing: {remote_snap['expl']}"
+            assert "정답은" in remote_snap["ans"]
+            assert remote_snap["auto"] >= 1, "remote should show auto-next countdown"
+            assert "P" in remote_snap["board"], f"remote OX points board missing: {remote_snap['board']}"
+            assert "P" in remote_snap["res"] and "🏆 당첨" not in remote_snap["res"], f"remote OX result should show points ranking (no 당첨 badge): {remote_snap['res']}"
+            assert "정답" in remote_snap["mini"] and deck_ex in remote_snap["mini"], f"remote mini stage should show revealed answer+explain: {remote_snap['mini']}"
+            assert remote_snap["miniAuto"] == 1, "remote mini stage should show auto-next countdown"
             aud.wait_for_selector("#audMyRank", timeout=3000)
             ox_rank_text = aud.locator("#audMyRank").inner_text()
-            assert "내 등수" in ox_rank_text and "정답" in ox_rank_text and deck_ans in ox_rank_text, f"OX own rank card wrong: {ox_rank_text}"
-            assert not aud.evaluate("document.body.classList.contains('aud-game-mode')"), "aud-game-mode should be off after OX ended"
-            print("OK OX deck round: category/deck badge, audience 선택 → reveal → explanation on host & remote, own rank card")
+            assert "내 OX 포인트" in ox_rank_text and "정답" in ox_rank_text and deck_ans in ox_rank_text and "P" in ox_rank_text, f"OX own points card wrong: {ox_rank_text}"
+            host.screenshot(path=str(SHOTS / "host-ox-points.png"))
+            # ⏭️ 자동 다음 문제: 3.5초 후 자동으로 9/10 문제가 카운트다운 → 시작
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=5000)
+            print("OK OX 공개 → ⏭️ 자동 다음 문제 카운트다운 시작")
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('9/10')", timeout=4000)
+            aud.wait_for_selector("#btnOxO", timeout=5000)
+            remote.wait_for_function("(document.querySelector('#rmMiniStage')?.textContent || '').includes('9/10')", timeout=4000)
+            assert "9/10" in host.locator(".ox-deck-badge").inner_text()
+            print("OK OX auto-next: 3.5초 후 자동으로 9/10 문제 시작 (host/remote/audience 동기화)")
 
-            # manual custom question editing still supported (no deck badge)
+            # 🔄 OX 포인트 초기화 버튼 (리모컨) → host·remote 순위 초기화
+            remote.click("#rmOxResetPointsBtn")
+            remote.wait_for_function("document.querySelector('#rmOxPointsTopRows')?.textContent.includes('아직 OX 포인트가 없어요')", timeout=2500)
+            host.wait_for_function("document.querySelector('#oxPointsTopRows')?.textContent.includes('아직 OX 포인트가 없어요')", timeout=2500)
+            print("OK remote 🔄 OX 포인트 초기화 (새 세트 시작) button clears OX points on host & remote")
+
+            # ⏭️ 자동 다음 문제 OFF 토글 (버튼 클릭 → 서버 상태 반영 → host/remote OFF)
+            remote.click("#rmOxAutoNextBtn")
+            remote.wait_for_function("document.querySelector('#rmOxAutoNextBtn').textContent.includes('OFF')", timeout=2500)
+            host.wait_for_function("document.querySelector('#oxAutoNextBtn')?.textContent.includes('OFF')", timeout=2500)
+            print("OK ⏭️ 자동 다음 문제 OFF 토글 (remote 클릭 → host 반영)")
+
+            # manual custom question editing still supported (no deck/level badges, auto-next 없음)
             remote.fill("#rmOxQuestion", "UI 테스트: 대한민국의 수도는 서울이다.")
             remote.click('#rmOxAnsSeg button[data-ans="O"]')
             remote.fill("#rmOxExplain", "서울은 대한민국의 수도예요.")
+            remote.once("dialog", lambda d: d.accept())  # 진행 중인 9/10 라운드를 멈추고 다시 시작 confirm 수락
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
             aud.wait_for_selector("#btnOxO", timeout=7000)
@@ -395,26 +592,155 @@ def main():
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
             aud.locator("#btnOxO").tap()
             aud.wait_for_selector("#btnOxO.selected", timeout=3000)
-            remote.click("#rmRevealBtn")
+            reveal_if_playing(host, remote)
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             assert "대한민국의 수도는 서울이다" in host.locator(".ox-question").inner_text()
             assert "서울은 대한민국의 수도예요." in host.locator(".ox-explain-box").inner_text()
             assert host.locator(".ox-cat-badge").count() == 0, "custom OX question should not show a deck category badge"
+            assert host.locator(".ox-level-badge").count() == 0, "custom OX question should not show a difficulty badge"
+            assert host.locator(".gs-autonext-banner").count() == 0, "custom single question should not auto-advance"
             remote.wait_for_function("(document.querySelector('.rl-ox-explain')?.textContent || '').includes('서울은 대한민국의 수도예요.')", timeout=4000)
+            # 자동 다음 문제 다시 ON
+            remote.click("#rmOxAutoNextBtn")
+            remote.wait_for_function("document.querySelector('#rmOxAutoNextBtn').textContent.includes('ON')", timeout=2500)
             print("OK OX: manual custom question/answer/explanation editing still works")
 
-            # 9. Decibel presets + fallback tap → Top 5 host
+            # 8b. 🔤 초성 퀴즈: 6 카테고리 × 난이도(전체/하/중/상) 10문제 덱 + 포인트 + 자동 다음 문제
+            host_pick_game(host, "chosung")
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('초성 문제 카테고리')", timeout=3000)
+            assert host.locator("#csCatRow .ox-cat-pill").count() == 6, "host chosung should list 6 categories"
+            host_cats = host.locator("#csCatRow .ox-cat-pill").all_inner_texts()
+            for nm in ("동물", "과일·채소", "음식·간식", "나라·지역", "영화·노래·예능", "사물·생활"):
+                assert any(nm in t for t in host_cats), f"chosung category missing: {nm} in {host_cats}"
+            assert host.locator("#csLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"]
+            assert host.locator("#csDurPresets .preset-chip").all_inner_texts() == ["10초", "15초", "20초"]
+            assert host.locator("#csDurPresets .preset-chip.active").inner_text() == "15초"
+            assert host.locator("#chosungAutoNextBtn").inner_text() == "⏭️ 자동 다음 문제: ON"
+            assert host.locator("#chosungResetPointsBtn").inner_text() == "🔄 초성 포인트 초기화"
+            host.click('#csCatRow .ox-cat-pill[data-cs-cat="animal"]')
+            host.wait_for_selector("#csDeckPills .ox-q-pill", timeout=2500)
+            assert host.locator("#csDeckPills .ox-q-pill").count() == 10
+            assert "동물" in host.locator(".ox-deck-info").inner_text() and "1/10" in host.locator(".ox-deck-info").inner_text()
+            for lv in ("하", "중", "상"):
+                host.click(f'#csLevelRow .ox-lv-pill[data-cs-lv="{lv}"]')
+                host.wait_for_function(f"document.querySelector('#csQLv')?.textContent === '난이도 {lv}'", timeout=2500)
+                assert host.locator("#csDeckPills .ox-q-pill").count() == 10, f"chosung difficulty {lv} deck should have 10 questions"
+            host.click('#csLevelRow .ox-lv-pill[data-cs-lv="전체"]')
+            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('/10')", timeout=2500)
+            host.click("#csNextBtn")
+            host.wait_for_function("document.querySelector('#csDeckPills .ox-q-pill.active')?.textContent === '2'", timeout=2500)
+            assert "2/10" in host.locator(".ox-deck-info").inner_text()
+            host.click("#csDeckShuffle")
+            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
+            host.screenshot(path=str(SHOTS / "host-chosung-config.png"))
+            host_settings_close(host)
+            print("OK 초성 host: 6 카테고리 + 난이도(전체/하/중/상) 10문제 덱 + 15초 프리셋 + 자동 다음 문제 ON + 포인트 초기화")
+
+            assert remote.locator("#rmCsCatRow .ox-cat-pill").count() == 6
+            remote.click('#rmCsCatRow .ox-cat-pill[data-cs-cat="food"]')
+            remote.wait_for_selector("#rmCsDeckPills .ox-q-pill", timeout=2500)
+            assert remote.locator("#rmCsDeckPills .ox-q-pill").count() == 10
+            assert "음식·간식" in remote.locator("#rmCsCatRow .ox-cat-pill.active").inner_text()
+            remote.click('#rmCsLevelRow .ox-lv-pill[data-cs-lv="상"]')
+            remote.wait_for_function("document.querySelector('#rmCsQLv')?.textContent === '난이도 상'", timeout=2500)
+            assert remote.locator("#rmCsDeckPills .ox-q-pill").count() == 10
+            assert "난이도 상" in remote.locator(".ox-deck-info").inner_text()
+            assert remote.locator("#rmCsDurPresets .preset-chip.active").inner_text() == "15초"
+            remote.click('#rmCsDurPresets .preset-chip[data-cs-dur="10"]')
+            assert remote.locator("#rmCsDurCustom").input_value() == "10"
+            remote.click('#rmCsDurPresets .preset-chip[data-cs-dur="15"]')
+            assert remote.locator("#rmCsDurCustom").input_value() == "15"
+            remote.click('#rmCsDeckPills .ox-q-pill[data-cs-qi="7"]')
+            remote.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('8/10')", timeout=2500)
+            cs_q = remote.locator("#rmCsAnswer").input_value().strip()
+            cs_hint = remote.locator("#rmCsHint").input_value().strip()
+            cs_chars = remote.locator("#rmCsChars").input_value().strip()
+            assert cs_q and cs_chars, "chosung deck should auto-fill answer + chosung"
+            print("OK 초성 remote: 음식·간식 난이도 상 8/10 —", cs_q, cs_chars)
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
+            assert "START!" in remote.locator("#rmMiniStage").inner_text()
+            aud.wait_for_selector("#audChosungForm", timeout=7000)
+            aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
+            host.wait_for_function("document.querySelector('.chosung-chars')?.textContent.includes(" + json.dumps(cs_chars) + ")", timeout=4000)
+            assert "8/10" in host.locator(".ox-deck-badge").inner_text()
+            assert host.locator(".ox-level-badge.lv-상").count() == 1, "host chosung should show 난이도 상 badge"
+            assert host.locator("#gsChosungRankBoard").count() == 1
+            assert aud.locator("#audChosungPointsBar").count() == 1, "audience chosung should show points bar"
+            assert aud.locator(".ox-level-badge.lv-상").count() == 1, "audience chosung should show difficulty badge"
+            remote.wait_for_selector("#rmMiniStage .rms-cs-chars", timeout=3000)
+            assert cs_hint in remote.locator("#rmMiniStage").inner_text() and "음식·간식" in remote.locator("#rmMiniStage").inner_text()
+            aud.fill("#audChosungInput", cs_q)
+            aud.click("#audChosungSubmit")
+            aud.wait_for_function("(document.querySelector('#audChosungMsg')?.textContent || '').includes('정답')", timeout=3000)
+            cs_msg = aud.locator("#audChosungMsg").inner_text()
+            assert any(x in cs_msg for x in ("+150P", "+120P", "+100P", "+80P")), f"chosung correct feedback should preview points: {cs_msg}"
+            aud.screenshot(path=str(SHOTS / "audience-chosung.png"))
+            reveal_if_playing(host, remote)
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            assert cs_q in host.locator(".chosung-answer-box").inner_text()
+            assert "초성 포인트 순위" in host.locator("#gsChosungRankBoard").inner_text()
+            host.wait_for_selector(".gs-autonext-banner", timeout=2000)
+            assert remote.locator(".rl-autonext").count() == 1
+            aud.wait_for_selector("#audMyRank", timeout=3000)
+            cs_rank_text = aud.locator("#audMyRank").inner_text()
+            assert "내 초성 포인트" in cs_rank_text and "정답" in cs_rank_text and "P" in cs_rank_text, f"chosung own points card wrong: {cs_rank_text}"
+            cs_remote_res = remote.locator("#rmRoundResults").inner_text()
+            assert "P" in cs_remote_res and "🏆 당첨" not in cs_remote_res, f"chosung remote result should show points ranking: {cs_remote_res}"
+            host.screenshot(path=str(SHOTS / "host-chosung-points.png"))
+            # 리모컨에서 자동 다음 문제 OFF → 대기 중 자동 넘김 취소
+            remote.click("#rmChosungAutoNextBtn")
+            remote.wait_for_function("document.querySelector('#rmChosungAutoNextBtn').textContent.includes('OFF')", timeout=2500)
+            host.wait_for_function("document.querySelector('#chosungAutoNextBtn')?.textContent.includes('OFF')", timeout=2500)
+            host.wait_for_function("!document.querySelector('.gs-autonext-banner')", timeout=2000)
+            print("OK 초성 플레이: 8/10 상 난이도 + 정답 제출 (" + cs_msg + ") + 공개 + 포인트 순위 + 자동 넘김 OFF 취소")
+
+            # 자동 넘김 다시 ON + 커스텀 초성 문제(ㅅㅇ 서울) 수동 진행 + 포인트 초기화 버튼
+            remote.click("#rmChosungAutoNextBtn")
+            remote.wait_for_function("document.querySelector('#rmChosungAutoNextBtn').textContent.includes('ON')", timeout=2500)
+            remote.fill("#rmCsAnswer", "서울")
+            remote.fill("#rmCsHint", "대한민국의 수도")
+            remote.fill("#rmCsChars", "ㅅㅇ")
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            aud.wait_for_selector("#audChosungForm", timeout=7000)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
+            assert host.locator(".ox-cat-badge").count() == 0, "custom chosung should not show category badge"
+            assert "ㅅㅇ" in host.locator(".chosung-chars").inner_text()
+            aud.fill("#audChosungInput", "서울")
+            aud.click("#audChosungSubmit")
+            aud.wait_for_function("(document.querySelector('#audChosungMsg')?.textContent || '').includes('정답')", timeout=3000)
+            reveal_if_playing(host, remote)
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            assert "서울" in host.locator(".chosung-answer-box").inner_text()
+            assert host.locator(".gs-autonext-banner").count() == 0, "custom chosung (not a deck) should not auto-advance"
+            remote.click("#rmChosungResetPointsBtn")
+            remote.wait_for_function("document.querySelector('#rmChosungPointsTopRows')?.textContent.includes('아직 초성 포인트가 없어요')", timeout=2500)
+            host.wait_for_function("document.querySelector('#chosungPointsTopRows')?.textContent.includes('아직 초성 포인트가 없어요')", timeout=2500)
+            print("OK 초성: 커스텀 문제(ㅅㅇ 서울) 수동 진행 + 🔄 초성 포인트 초기화 버튼 동작")
+
+            # 9. Decibel presets + fallback tap → Top 5 host (+ 📺 remote mini stage)
             remote.click('.remote-game-btn[data-game="decibel"]')
+            host_settings_open(host)
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('데시벨 배틀 시간')", timeout=3000)
             assert host.locator("#decibelDurPresets .preset-chip").all_inner_texts() == ["10초", "15초", "20초"]
+            host_settings_close(host)
             remote.click('#rmDecibelDurPresets .preset-chip[data-sec="10"]')
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
+            assert "START!" in remote.locator("#rmMiniStage").inner_text()
             aud.wait_for_selector("#btnDbTap", timeout=7000)
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
             assert aud.evaluate("getComputedStyle(document.getElementById('chatDock')).display === 'none' && document.documentElement.scrollWidth <= window.innerWidth"), "decibel game mode layout wrong"
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
+            remote.wait_for_selector("#rmMiniStage .rms-sound-hero", timeout=3000)
+            assert "데시벨 배틀" in remote.locator("#rmMiniStage").inner_text()
             aud.locator("#btnDbTap").tap()
             aud.locator("#btnDbTap").tap()
             host.wait_for_function("parseInt(document.querySelector('#hostStage .decibel-max-num')?.textContent || '0', 10) > 0", timeout=3000)
@@ -428,8 +754,9 @@ def main():
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
             remote.wait_for_function("document.querySelectorAll('#rmRoundResults .rrl-row').length === 5", timeout=4000)
             dec_result_text = remote.locator("#rmRoundResults").inner_text()
-            assert "dB" in dec_result_text and "🏆 당첨" in dec_result_text, f"remote decibel round result wrong: {dec_result_text}"
+            assert "dB" in dec_result_text and "🏆 당첨" not in dec_result_text, f"remote decibel round result should show Top 5 (no 당첨 badge): {dec_result_text}"
             assert "점" not in dec_result_text and "+150점" not in dec_result_text, f"decibel result should not show cumulative points: {dec_result_text}"
+            assert remote.locator("#rmMiniStage .rms-ended-ribbon").count() == 1
             assert remote.locator("#rmLeaderboard").count() == 0, "remote overall cumulative leaderboard should be removed"
             assert host.locator(".t5-pts").count() == 0, "host decibel Top 5 should not show +점수"
             assert "+150" not in host.locator(".decibel-top5").inner_text()
@@ -438,14 +765,16 @@ def main():
             dec_rank_text = aud.locator("#audMyRank").inner_text()
             assert "내 등수" in dec_rank_text and "등" in dec_rank_text and "명" in dec_rank_text and "dB" in dec_rank_text, f"decibel own rank card wrong: {dec_rank_text}"
             aud.screenshot(path=str(SHOTS / "audience-decibel-result.png"))
-            print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host + remote round result 1~5등 (no points), own rank card")
+            print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host + remote round result 1~5등 (no points/당첨 badge), remote mini stage sound bars, own rank card")
 
             # 10. Host header / remote stage toggles sync
             host.click("#btnStageOnly")
             host.wait_for_function("document.body.classList.contains('stage-only')", timeout=3000)
+            assert host.locator("#hostControlBar").is_hidden(), "control bar should be hidden in stage-only mode"
             remote.wait_for_function("document.querySelector('#rmTStageOnly').classList.contains('on')", timeout=3000)
             remote.click("#rmTStageOnly")
             host.wait_for_function("!document.body.classList.contains('stage-only')", timeout=3000)
+            assert host.locator("#hostControlBar").is_visible(), "control bar should be visible again after stage-only"
             remote.click("#rmShowQrNow")
             host.wait_for_selector("#qrModal", state="visible", timeout=3000)
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
@@ -457,7 +786,34 @@ def main():
             remote.click("#rmTDemo")
             host.wait_for_function("!document.querySelector('#btnDemo').textContent.includes('OFF')", timeout=4000)
             host.wait_for_function("document.querySelectorAll('#participantChips .p-chip').length === 1 && document.querySelector('#participantChips .p-chip').textContent.includes('UI테스터')", timeout=4000)
-            print("OK demo mode OFF cleanup keeps real participant")
+            remote.wait_for_function("document.querySelectorAll('#rmParticipantsList .rm-part').length === 1", timeout=4000)
+            assert remote.locator("#rmParticipantsList").inner_text().strip().count("UI테스터") >= 1
+            assert "접속 1명 / 누적 1명" in remote.locator("#rmParticipantsMeta").inner_text(), remote.locator("#rmParticipantsMeta").inner_text()
+            print("OK demo mode OFF cleanup keeps real participant (remote roster back to 1)")
+
+            # 11b. 나가기 즉각 반영: 새 관객 입장 → 페이지 이동(pagehide → /api/leave) → host 접속 수·remote 명단 즉시 반영
+            aud2_ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, locale="ko-KR")
+            aud2 = aud2_ctx.new_page()
+            attach_errors(aud2, "audience2", errors)
+            aud2.goto(BASE + "/join", wait_until="load")
+            aud2.wait_for_selector("#nicknameInput")
+            aud2.fill("#nicknameInput", "잠깐입장")
+            aud2.click("#btnJoin")
+            aud2.wait_for_selector("#audMain", state="visible", timeout=5000)
+            remote.wait_for_function("document.querySelectorAll('#rmParticipantsList .rm-part').length === 2", timeout=4000)
+            assert "잠깐입장" in remote.locator("#rmParticipantsList").inner_text()
+            assert remote.locator("#rmParticipantsList .rm-part.online").count() == 2
+            host.wait_for_function("document.querySelector('#liveCount').textContent === '2'", timeout=3000)
+            t_leave = time.monotonic()
+            aud2.goto("about:blank", wait_until="load")
+            remote.wait_for_function("document.querySelectorAll('#rmParticipantsList .rm-part.online').length === 1", timeout=2500)
+            assert remote.locator("#rmParticipantsList .rm-part.offline").count() == 1, f"leaver should turn offline immediately: {remote.locator('#rmParticipantsList').inner_text()}"
+            assert "잠깐입장" in remote.locator("#rmParticipantsList .rm-part.offline").inner_text()
+            assert "접속 1명 / 누적 2명" in remote.locator("#rmParticipantsMeta").inner_text(), remote.locator("#rmParticipantsMeta").inner_text()
+            host.wait_for_function("document.querySelector('#liveCount').textContent === '1'", timeout=2500)
+            leave_ms = int((time.monotonic() - t_leave) * 1000)
+            aud2_ctx.close()
+            print(f"OK 즉시 나가기 반영: 관객 페이지 이동(pagehide → /api/leave) → {leave_ms}ms 안에 host 접속 1명, remote 접속 1명/누적 2명 + 오프라인 표시")
 
             # 12. Free board post from audience
             aud.fill("#chatInput", "자유 보드 UI 테스트 🎉")

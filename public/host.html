@@ -41,6 +41,24 @@
     <div class="at-half"><span>🕹️ INSERT COIN</span><span>·</span><span>PRESS START</span><span>·</span><span>👾 HIGH SCORE</span><span>·</span><span>🪙 INSERT COIN</span><span>·</span><span>⭐ PRESS START</span><span>·</span><span>🎮 1UP</span><span>·</span><span>⚡ INSERT COIN</span><span>·</span><span>🏆 PRESS START</span><span>·</span></div>
   </div></div>
 
+  <!-- 슬림 컨트롤 바: 게임 선택 모달 · 현재 게임 · 라운드 컨트롤 -->
+  <div class="host-controlbar" id="hostControlBar">
+    <button type="button" class="hcb-game-btn" id="btnGameSelect">
+      <span class="hcb-gico">🎮</span><span>게임 선택</span><span class="hcb-gcount">13종</span>
+    </button>
+    <div class="hcb-current" id="hcbCurrent">
+      <span class="hcb-ico" id="hcbGameIcon">🎯</span>
+      <span class="hcb-gname" id="hcbGameName">게임을 선택하세요</span>
+      <span class="hcb-phase" id="hcbPhase">대기</span>
+    </div>
+    <div class="hcb-actions">
+      <div id="liveRoundControls" class="live-round-controls hcb-live"></div>
+      <button type="button" class="btn" id="btnDeselect">게임 해제</button>
+      <button type="button" class="btn" id="btnSettings">⚙️ 설정</button>
+      <button type="button" class="btn primary" id="btnStart">🏁 시작 / 출발!</button>
+    </div>
+  </div>
+
   <main class="host-shell" id="hostShell">
     <section class="stage-column">
       <div class="stage-wrap">
@@ -51,13 +69,12 @@
       </div>
     </section>
 
+    <!-- ⚙️ 설정 드로어 (기본 숨김 — 버튼을 누를 때만 열려 무대를 가리지 않음) -->
+    <div class="settings-backdrop" id="settingsBackdrop"></div>
     <aside class="host-sidebar" id="sidebar">
-      <div class="side-card">
-        <div class="side-head">
-          <h3>🎮 게임 선택 <span class="side-meta" style="display:inline">13종</span></h3>
-          <span class="side-meta">탭하면 무대에 미리보기</span>
-        </div>
-        <div id="gamesGrid" class="games-grid"></div>
+      <div class="side-card drawer-head">
+        <h3>⚙️ 게임 설정 · 진행 컨트롤</h3>
+        <button type="button" class="modal-close" id="btnSettingsClose" aria-label="설정 닫기">✕</button>
       </div>
 
       <div class="side-card">
@@ -70,23 +87,23 @@
           <span class="side-meta" id="progressMeta">대기 중</span>
         </div>
         <div class="progress-panel">
-          <div class="progress-row">
-            <span class="pr-label">당첨 인원</span>
-            <div class="seg" id="winnerCountSeg">
-              <button type="button" data-wc="1" class="active">1명</button>
-              <button type="button" data-wc="2">2명</button>
-              <button type="button" data-wc="3">3명</button>
+          <div id="winnerConfigBox">
+            <div class="progress-row">
+              <span class="pr-label">당첨 인원</span>
+              <div class="seg" id="winnerCountSeg">
+                <button type="button" data-wc="1" class="active">1명</button>
+                <button type="button" data-wc="2">2명</button>
+                <button type="button" data-wc="3">3명</button>
+              </div>
             </div>
+            <label class="tinytoggle">
+              <span>이미 뽑힌 사람 제외 <span class="muted small">(럭키 드로우)</span></span>
+              <input type="checkbox" id="excludeWinnersToggle">
+              <span class="tiny-switch"></span>
+            </label>
           </div>
-          <label class="tinytoggle">
-            <span>이미 뽑힌 사람 제외 <span class="muted small">(추첨 게임)</span></span>
-            <input type="checkbox" id="excludeWinnersToggle">
-            <span class="tiny-switch"></span>
-          </label>
-          <div id="liveRoundControls" class="live-round-controls"></div>
+          <div class="config-note hidden" id="winnerConfigHint">🎲 <b>럭키 드로우</b>에서만 <b>당첨 인원</b>과 <b>이미 뽑힌 사람 제외</b>를 설정해요. 다른 게임은 <b>1~5등</b> 결과를 자동으로 보여줘요!</div>
           <div class="progress-grid">
-            <button type="button" class="btn primary wide" id="btnStart">🏁 시작 / 출발!</button>
-            <button type="button" class="btn" id="btnDeselect">게임 선택 해제</button>
             <button type="button" class="btn danger-outline" id="btnResetWinners">🧹 당첨자 초기화</button>
             <button type="button" class="btn ghost" id="btnResetAll">전체 초기화</button>
           </div>
@@ -105,6 +122,18 @@
     </div>
     <div id="participantChips" class="chip-strip"></div>
   </footer>
+
+  <!-- 전체 게임 선택 모달 -->
+  <div class="modal-backdrop hidden" id="gameSelectModal">
+    <div class="modal-card game-select-card-modal">
+      <div class="modal-head">
+        <h2>🎮 전체 게임 선택 <span class="gsm-count">13종</span></h2>
+        <button type="button" class="modal-close" data-close="gameSelectModal">✕</button>
+      </div>
+      <div class="gsm-sub">게임을 고르면 무대에 미리보기가 뜨고 설정 창이 열려요. ⚙️ 설정에서 세부 설정을 바꾼 뒤 🏁 시작 / 출발!을 누르세요.</div>
+      <div id="gamesGrid" class="games-grid gsm-grid"></div>
+    </div>
+  </div>
 
   <!-- QR modal -->
   <div class="modal-backdrop hidden" id="qrModal">
@@ -151,6 +180,7 @@
   <div id="toast" class="toast-host"></div>
   <script src="/static/common.js"></script>
   <script src="/static/ox_bank.js"></script>
+  <script src="/static/chosung_bank.js"></script>
   <script src="/static/host.js"></script>
 </body>
 </html>
