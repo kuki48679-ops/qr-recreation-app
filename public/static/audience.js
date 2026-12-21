@@ -55,7 +55,7 @@
     joinScreen: $("joinScreen"), joinForm: $("joinForm"), nicknameInput: $("nicknameInput"),
     joinTeamWrap: $("joinTeamWrap"), joinTeamPick: $("joinTeamPick"), joinLiveCount: $("joinLiveCount"),
     joinRoomMode: $("joinRoomMode"), btnJoin: $("btnJoin"),
-    audMain: $("audMain"), ascIco: $("ascIco"), ascTitle: $("ascTitle"), ascSub: $("ascSub"), ascScore: $("ascScore"),
+    audMain: $("audMain"), ascIco: $("ascIco"), ascTitle: $("ascTitle"), ascSub: $("ascSub"),
     audMyLottoBar: $("audMyLottoBar"), controller: $("controller"),
     audCountdown: $("audCountdown"), chatDock: $("chatDock"), chatEmojiRow: $("chatEmojiRow"),
     chatInput: $("chatInput"), btnChatSend: $("btnChatSend"), btnBoardPost: $("btnBoardPost"),
@@ -261,7 +261,6 @@
 
   function updateStatusCard() {
     if (!me) return;
-    els.ascScore.textContent = me.score != null ? me.score : 0;
     if (!state) return;
     const g = state.activeGame ? GAME_MAP[state.activeGame] : null;
     els.ascIco.textContent = g ? g.icon : "🎮";
@@ -496,7 +495,7 @@
     if (key === "snowball") {
       const throwsUsed = (r.throws || {})[mine] || 0;
       return `${ctrlHead(g, autoTimer(r))}
-        <div class="snow-throw-stats"><span>내 점수 <b id="audSnowScore">${(r.scores || {})[mine] || 0}</b>점</span><span>던진 눈덩이 <b id="audSnowThrows">${throwsUsed}</b>/<span id="audSnowMax">${r.maxThrows}</span></span></div>
+        <div class="snow-throw-stats"><span>눈덩이 점수 <b id="audSnowScore">${(r.scores || {})[mine] || 0}</b>점</span><span>던진 눈덩이 <b id="audSnowThrows">${throwsUsed}</b>/<span id="audSnowMax">${r.maxThrows}</span></span></div>
         <div class="snow-mobile-field">
           <div class="smf-zone" id="audSnowTargetZone" style="left:50%">HIT +20</div>
           <div class="smf-gold" id="audSnowGoldZone" style="left:50%">⭐<span class="sr-only">GOLD +40</span></div>
@@ -532,7 +531,7 @@
         <div class="mic-status" id="micStatusBox"><span class="ms-dot"></span><span id="micStatusText"></span></div>
         <button type="button" class="btn cyan block" id="btnMicToggle" style="min-height:52px;font-size:16px;border-radius:14px">🎤 마이크 켜기</button>
         <button type="button" class="big-action pink" id="btnDbTap" style="margin-top:9px;min-height:76px;font-size:21px">📢 버튼으로 소리치기!</button>
-        <div class="small muted" style="text-align:center;margin-top:7px">최고 데시벨 Top 5 시상 · 1등 +150점!</div>
+        <div class="small muted" style="text-align:center;margin-top:7px">최고 데시벨 Top 5 시상!</div>
         <div class="decibel-top-mini" id="audDbTop"></div>`;
     }
 
@@ -584,7 +583,7 @@
         body += `<div class="lotto-celebrate">
           ${Q.lottoBallHtml(mine.drawNumber, "xl", "#" + mine.drawNumber)}
           <div class="lc-title">🎉 내 번호가 뽑혔어요!</div>
-          <div class="lc-sub">${escapeHtml(mine.name)}님 로또 당첨! <b style="color:var(--green)">+200점</b></div>
+          <div class="lc-sub">${escapeHtml(mine.name)}님 로또 당첨! 🎉</div>
         </div>`;
       } else if (winners.length) {
         body += `<div class="lotto-celebrate"><div style="font-size:46px">🎈</div><div class="lc-title" style="font-size:23px;color:#fff">이번엔 아쉽게…</div><div class="lc-sub">내 번호 #${me ? me.drawNumber : "?"} · 다음 추첨을 노려 보세요!</div></div>`;
@@ -594,7 +593,6 @@
           <span class="wmr-rank">${i + 1}</span>
           ${Q.lottoBallHtml(w.drawNumber, "sm", "#" + w.drawNumber)}
           <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
-          <span class="wmr-pts">+${w.points}점</span>
         </div>`;
       }).join("") || `<div class="empty-note">당첨자가 없어요.</div>`}</div>`;
     } else if (key === "decibel") {
@@ -603,12 +601,11 @@
           <span class="wmr-rank">${i + 1}</span>
           <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""} <span class="team-pill ${w.team === "B" ? "team-b" : "team-a"}">${teamName(w.team)}</span></span>
           <span class="wmr-extra">${Number(w.peakDb).toFixed(1)} dB</span>
-          <span class="wmr-pts">+${w.points}</span>
         </div>`;
       }).join("") || `<div class="empty-note">기록된 데시벨이 없어요.</div>`}</div>`;
     } else if ((key === "kart" || key === "balloon") && r.winningTeam && winners.length > 3) {
       const names = winners.map(function (w) { return w.name; });
-      body += `<div class="ctrl-hint-box" style="text-align:center;font-size:17px;color:#ffe79a">🏆 ${teamName(r.winningTeam)} 우승! <b>+100점</b></div>
+      body += `<div class="ctrl-hint-box" style="text-align:center;font-size:17px;color:#ffe79a">🏆 ${teamName(r.winningTeam)} 우승!</div>
         <div class="small muted" style="text-align:center;margin-top:7px;line-height:1.6">${escapeHtml(names.join(", "))}</div>`;
     } else if (winners.length) {
       body += `<div class="winners-mobile-list">${winners.map(function (w, i) {
@@ -617,7 +614,6 @@
           <span class="wmr-rank">${i + 1}</span>
           <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
           ${extra ? `<span class="wmr-extra">${escapeHtml(extra)}</span>` : ""}
-          <span class="wmr-pts">+${w.points}점</span>
         </div>`;
       }).join("")}</div>`;
     } else {
@@ -627,15 +623,7 @@
     const myWin = winners.find(function (w) { return w.clientId === clientId; });
     let myLine = "";
     if (myWin) {
-      myLine = `🎉 내가 ${winners.indexOf(myWin) + 1}등! +${myWin.points}점 획득!`;
-    } else if (st.leaderboard) {
-      if (st.leaderboard.type === "individual") {
-        const myEntry = st.leaderboard.entries.find(function (e) { return e.id === clientId; });
-        if (myEntry) myLine = `내 현재 순위 ${myEntry.rank}위 · ${myEntry.score}점`;
-      } else {
-        const t = st.leaderboard.entries.find(function (e) { return e.team === (me ? me.team : "A"); });
-        if (t) myLine = `${t.name} 현재 ${t.rank}위 · ${t.score}점`;
-      }
+      myLine = `🎉 내가 ${winners.indexOf(myWin) + 1}등! 🏆 당첨!`;
     }
     return `${ctrlHead(g, `<span class="ctrl-timer" style="color:var(--muted)">라운드 종료</span>`)}
       <div class="ctrl-hero-icon">${g.icon}</div>
@@ -913,7 +901,7 @@
       celHtml = `<div class="lotto-celebrate">
         ${Q.lottoBallHtml(mineWin.drawNumber, "xl", "#" + mineWin.drawNumber)}
         <div class="lc-title">🎉 내 번호가 뽑혔어요!</div>
-        <div class="lc-sub">${escapeHtml(mineWin.name)}님 로또 당첨! <b style="color:var(--green)">+200점</b></div>
+        <div class="lc-sub">${escapeHtml(mineWin.name)}님 로또 당첨! 🎉</div>
       </div>`;
     } else if (ended && revealed.length) {
       celHtml = `<div class="lotto-celebrate"><div style="font-size:42px">🎈</div><div class="lc-title" style="font-size:21px;color:#fff">이번엔 아쉽게…</div><div class="lc-sub">내 번호 #${me ? me.drawNumber : "?"} · 다음 추첨을 노려 보세요!</div></div>`;
@@ -927,7 +915,6 @@
         return `<div class="aud-lotto-winner ${w.clientId === clientId ? "me" : ""}">
           ${Q.lottoBallHtml(w.drawNumber, "", "#" + w.drawNumber)}
           <span class="alw-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
-          <span class="alw-pts">+${w.points || 200}점</span>
         </div>`;
       }).join("");
       if (wHtml !== local.lottoWinnersSig) { local.lottoWinnersSig = wHtml; winnersBox.innerHTML = wHtml; }

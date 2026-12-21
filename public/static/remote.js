@@ -44,8 +44,7 @@
     rmTStageOnly: $("rmTStageOnly"), rmTQrBig: $("rmTQrBig"), rmTFreeBoard: $("rmTFreeBoard"),
     rmTDanmaku: $("rmTDanmaku"), rmTSound: $("rmTSound"), rmClearDanmaku: $("rmClearDanmaku"),
     rmModeToggle: $("rmModeToggle"), rmModeNow: $("rmModeNow"), rmShowQrNow: $("rmShowQrNow"),
-    rmTDemo: $("rmTDemo"), rmResetWinners: $("rmResetWinners"), rmResetScores: $("rmResetScores"),
-    rmLeaderboard: $("rmLeaderboard"), rmLbMeta: $("rmLbMeta"), rmRevealBtn: null,
+    rmTDemo: $("rmTDemo"), rmResetWinners: $("rmResetWinners"), rmRevealBtn: null,
     rmLiveSection: $("rmLiveSection"), rmLiveBadge: $("rmLiveBadge"), rmLiveIcon: $("rmLiveIcon"),
     rmLiveGame: $("rmLiveGame"), rmLiveTimer: $("rmLiveTimer"), rmLiveBarFill: $("rmLiveBarFill"),
     rmLiveNote: $("rmLiveNote"), rmLiveChips: $("rmLiveChips"), rmLiveExtra: $("rmLiveExtra"),
@@ -201,12 +200,6 @@
         toast(res.message || (res.ok ? "당첨자 목록을 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
       }).catch(function (e) { toast(e.message, "err"); });
     });
-    els.rmResetScores.addEventListener("click", function () {
-      if (!window.confirm("모든 참가자의 점수를 0점으로 초기화할까요?")) return;
-      rt.rpc("score:reset").then(function (res) {
-        toast(res.message || (res.ok ? "점수를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
-      }).catch(function (e) { toast(e.message, "err"); });
-    });
   }
 
   // ------------------------------------------------------------------ state
@@ -248,7 +241,6 @@
       renderConfig(st.activeGame);
     }
     updateRevealButton();
-    updateLeaderboard();
     updateNowAndButtons();
     updateLivePanel();
   }
@@ -338,31 +330,6 @@
     else b.textContent = key === "ox" ? "⭕❌ 정답 공개 (시작 후 사용)" : "🔤 정답 공개 (시작 후 사용)";
   }
 
-  function updateLeaderboard() {
-    if (!state) return;
-    const lb = state.leaderboard || { type: "individual", entries: [] };
-    if (lb.type === "team") {
-      els.rmLbMeta.textContent = "팀전 · 팀 점수";
-      els.rmLeaderboard.innerHTML = lb.entries.map(function (e) {
-        return `<div class="rlb-row ${e.rank === 1 ? "top1" : ""}">
-          <span class="rlb-rank">${e.rank}</span>
-          <span class="rlb-name">${escapeHtml(e.name)} <span class="muted small">(${e.connectedMembers}/${e.members}명)</span></span>
-          <span class="rlb-score">${e.score}점</span>
-        </div>`;
-      }).join("") || `<div class="empty-note">참가자가 없어요.</div>`;
-      return;
-    }
-    els.rmLbMeta.textContent = "개인전 · 1~5등";
-    const entries = lb.entries.slice(0, 5);
-    els.rmLeaderboard.innerHTML = entries.length ? entries.map(function (e) {
-      return `<div class="rlb-row ${e.rank <= 3 ? "top" + e.rank : ""}">
-        <span class="rlb-rank">${e.rank}</span>
-        <span class="rlb-name">${e.demo ? "🤖 " : ""}${escapeHtml(e.name)}${state.mode === "team" ? ` <span class="muted small">${teamName(e.team)}</span>` : ""}</span>
-        <span class="rlb-score">${e.score}점</span>
-      </div>`;
-    }).join("") : `<div class="empty-note">아직 참가자가 없어요.<br>🤖 시연 참가자를 켜면 바로 테스트할 수 있어요!</div>`;
-  }
-
   // ------------------------------------------------------------------ live progress & round results (1~5등)
   function playerMap(st) {
     const m = {};
@@ -373,7 +340,7 @@
   function winnerMapOf(r) {
     const map = {};
     ((r && r.winners) || []).forEach(function (w, i) {
-      map[w.clientId] = { order: i + 1, points: Number(w.points) || 0, data: w };
+      map[w.clientId] = { order: i + 1, data: w };
     });
     return map;
   }
@@ -395,7 +362,6 @@
       demo: p ? !!p.demo : false,
       metric: metric || "",
       bar: opts.bar == null ? null : Math.max(0, Math.min(100, opts.bar)),
-      points: opts.points || 0,
       winner: !!opts.winner,
     };
   }
@@ -417,7 +383,7 @@
         const w = wm[x.clientId];
         return mkRow(x.clientId, pm, x.count + "회", {
           name: x.name, team: x.team, bar: max ? (x.count / max) * 100 : 0,
-          winner: !!w, points: w ? w.points : 0,
+          winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = isPlaying ? "아직 클릭 기록이 없어요!" : "이번 라운드에는 기록된 참가자가 없어요.";
@@ -447,7 +413,7 @@
       if (r.revealed || isEnded) {
         out.rows = (r.winners || []).slice(0, 5).map(function (w) {
           return mkRow(w.clientId, pm, (w.choice === "X" ? "❌" : "⭕") + " 정답", {
-            name: w.name, team: w.team, winner: true, points: w.points,
+            name: w.name, team: w.team, winner: true,
           });
         });
         if (!out.rows.length) out.boardNote = "정답 보너스 당첨자가 없어요.";
@@ -474,7 +440,7 @@
         const p = pm[x.cid];
         const t = r.startedAt ? Math.max(0, (x.at - r.startedAt) / 1000) : 0;
         return mkRow(x.cid, pm, `"${x.text}" · ${t.toFixed(1)}초`, {
-          name: p ? p.name : "참가자", team: p ? p.team : null, winner: !!w, points: w ? w.points : 0,
+          name: p ? p.name : "참가자", team: p ? p.team : null, winner: !!w,
         });
       });
       if (!out.rows.length) {
@@ -498,11 +464,11 @@
       }
       if (isPlaying) out.note = nextTxt ? `🎱 로또 추첨 중 · ${nextTxt}` : `🎱 로또 추첨 중 · ${revealed.length}/${total} 공 배출`;
       out.extraHtml = revealed.length ? `<div class="rl-lotto-list">${revealed.map(function (w) {
-        return `<span class="rl-lotto-item">${Q.lottoBallHtml(w.drawNumber != null ? w.drawNumber : "?", "sm")}<b>${escapeHtml(w.name)}</b><span class="rl-lotto-pts">+${w.points || 200}점</span></span>`;
+        return `<span class="rl-lotto-item">${Q.lottoBallHtml(w.drawNumber != null ? w.drawNumber : "?", "sm")}<b>${escapeHtml(w.name)}</b></span>`;
       }).join("")}</div>` : "";
       out.rows = revealed.slice(0, 5).map(function (w) {
         return mkRow(w.clientId, pm, "#" + (w.drawNumber != null ? w.drawNumber : "?") + "번 공", {
-          name: w.name, team: w.team, winner: true, points: w.points || 200,
+          name: w.name, team: w.team, winner: true,
         });
       });
       if (!out.rows.length) out.boardNote = isPlaying ? "🎱 두구두구… 곧 첫 번째 당첨 공이 나옵니다!" : "라운드를 시작하면 당첨 공이 여기에 표시됩니다.";
@@ -545,7 +511,7 @@
         const w = wm[x.cid];
         return mkRow(x.cid, pm, x.count + "회 펌프", {
           name: x.name, team: x.team, bar: maxPump ? (x.count / maxPump) * 100 : 0,
-          winner: !!w, points: w ? w.points : 0,
+          winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = isPlaying ? "아직 펌프질한 참가자가 없어요!" : "펌프 기록이 없어요.";
@@ -569,7 +535,7 @@
       out.rows = list.slice(0, 5).map(function (x) {
         const w = wm[x.cid];
         return mkRow(x.cid, pm, `${(x.elapsed / 1000).toFixed(2)}초 · 오차 ${(x.diff / 1000).toFixed(3)}초`, {
-          name: x.name, team: x.team, winner: !!w, points: w ? w.points : 0,
+          name: x.name, team: x.team, winner: !!w,
           bar: Math.max(0, 100 - (x.diff / 1000) * 25),
         });
       });
@@ -593,7 +559,7 @@
         const metric = (x.finished && x.finishMs) ? `${(x.finishMs / 1000).toFixed(2)}초 완주` : `${x.progress || 0}/${total}문제${x.wrong ? ` · 오답 ${x.wrong}` : ""}`;
         return mkRow(x.clientId, pm, metric, {
           name: x.name, team: x.team, bar: total ? ((x.progress || 0) / total) * 100 : 0,
-          winner: !!w, points: w ? w.points : 0,
+          winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = "참가자가 없어요.";
@@ -610,7 +576,7 @@
       ];
       if (isEnded) {
         out.rows = (r.winners || []).slice(0, 5).map(function (w) {
-          return mkRow(w.clientId, pm, "🏁 결승선 통과", { name: w.name, team: w.team, winner: true, points: w.points || 0 });
+          return mkRow(w.clientId, pm, "🏁 결승선 통과", { name: w.name, team: w.team, winner: true });
         });
         if (!out.rows.length) out.boardNote = "결승선을 통과한 참가자가 없어요.";
       } else {
@@ -637,7 +603,7 @@
       out.rows = list.slice(0, 5).map(function (x) {
         const w = wm[x.cid];
         return mkRow(x.cid, pm, x.level.toFixed(1) + "/100", {
-          name: x.name, team: x.team, bar: x.level, winner: !!w, points: w ? w.points : 0,
+          name: x.name, team: x.team, bar: x.level, winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = "참가자가 없어요.";
@@ -680,7 +646,7 @@
       out.rows = list.slice(0, 5).map(function (x) {
         const w = wm[x.cid];
         return mkRow(x.cid, pm, `${x.progress.toFixed(1)}%${x.boosts ? " · 🚀" + x.boosts : ""}`, {
-          name: x.name, team: x.team, bar: x.progress, winner: !!w, points: w ? w.points : 0,
+          name: x.name, team: x.team, bar: x.progress, winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = "참가자가 없어요.";
@@ -705,7 +671,7 @@
         const w = wm[x.cid];
         return mkRow(x.cid, pm, `${x.score}점 · ${x.throws}/${maxThrows}회`, {
           name: x.name, team: x.team, bar: maxScore ? (x.score / maxScore) * 100 : 0,
-          winner: !!w, points: w ? w.points : 0,
+          winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = "참가자가 없어요.";
@@ -730,7 +696,7 @@
         const frameTxt = x.done ? "완료" : Math.min(3, x.frame + 1) + "프레임";
         return mkRow(x.cid, pm, `${x.total}핀 · ${frameTxt}`, {
           name: x.name, team: x.team, bar: Math.min(100, (x.total / 30) * 100),
-          winner: !!w, points: w ? w.points : 0,
+          winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = isPlaying ? "아직 굴린 참가자가 없어요!" : "볼링 참가자가 없어요.";
@@ -753,7 +719,7 @@
         const w = wm[x.cid];
         return mkRow(x.cid, pm, x.peak > 0 ? x.peak.toFixed(1) + " dB" : "—", {
           name: x.name, team: x.team, bar: x.peak > 0 ? Math.max(2, Math.min(100, ((x.peak - 30) / 90) * 100)) : 0,
-          winner: !!w, points: w ? w.points : 0,
+          winner: !!w,
         });
       });
       if (!out.rows.length) out.boardNote = "참가자가 없어요.";
@@ -776,7 +742,7 @@
         <span class="rrl-name">${row.demo ? "🤖 " : ""}${escapeHtml(row.name)}${st.mode === "team" && row.team ? ` <span class="team-pill ${row.team === "B" ? "team-b" : "team-a"}">${teamName(row.team)}</span>` : ""}</span>
         <span class="rrl-right">
           ${row.metric ? `<span class="rrl-metric">${escapeHtml(row.metric)}</span>` : ""}
-          ${row.winner && row.points ? `<span class="rrl-pts">🏆 +${row.points}점</span>` : ""}
+          ${row.winner ? `<span class="rrl-pts">🏆 당첨</span>` : ""}
         </span>
         ${row.bar != null ? `<div class="rrl-bar"><div class="rrl-fill" style="width:${Math.max(2, Math.round(row.bar))}%"></div></div>` : ""}
       </div>`;
@@ -929,7 +895,7 @@
 
     if (key === "clicker") {
       html += `<label class="field-label">⚡ 터치터치 시간 <b id="rmClickerDurLabel" style="color:var(--yellow)">${draft.clicker.duration}초</b></label>` + durationHtml("rmClickerDur", [10, 30], draft.clicker.duration, 5, 180) +
-        `<div class="config-note"><b>10초·30초</b> 프리셋을 누르거나 5~180초 직접 입력! 가장 많이 누른 상위 ${state ? state.config.winnerCount : 1}명에게 100/60/40점.</div>`;
+        `<div class="config-note"><b>10초·30초</b> 프리셋을 누르거나 5~180초 직접 입력! 가장 많이 누른 상위 ${state ? state.config.winnerCount : 1}명이 당첨!</div>`;
     } else if (key === "balloon") {
       html += `<label class="field-label">🎈 풍선 터뜨리기 제한 시간 <b id="rmBalloonDurLabel" style="color:var(--yellow)">${draft.balloon.duration}초</b></label>` +
         durationHtml("rmBalloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180) +
@@ -937,7 +903,7 @@
     } else if (key === "decibel") {
       html += `<label class="field-label">📢 데시벨 배틀 시간 <b id="rmDecibelDurLabel" style="color:var(--yellow)">${draft.decibel.duration}초</b></label>` +
         durationHtml("rmDecibelDur", [10, 15, 20], draft.decibel.duration, 5, 60) +
-        `<div class="config-note">최고 데시벨 <b>Top 5</b> 시상 — 1등 +150 · 2등 +120 · 3등 +100 · 4등 +80 · 5등 +60점!</div>`;
+        `<div class="config-note">최고 데시벨 <b>Top 5</b> 시상!</div>`;
     } else if (key === "ox") {
       html += `<label class="field-label" for="rmOxQuestion">❓ OX 문제</label>
         <textarea id="rmOxQuestion" maxlength="200" placeholder="예: 대한민국의 수도는 서울이다.">${escapeHtml(draft.ox.question)}</textarea>
@@ -947,7 +913,7 @@
           <button type="button" data-ans="X" class="${draft.ox.answer === "X" ? "active" : ""}" style="flex:1">❌ X</button>
         </div>
         <button type="button" class="btn yellow block" id="rmRevealBtn" disabled>⭕❌ 정답 공개</button>
-        <div class="config-note">정답자 전원 +30 · 빠른 정답 보너스 1등 +70 / 2등 +50 / 3등 +30. <b>시작 후 '정답 공개'</b>를 누르면 즉시 결과!</div>`;
+        <div class="config-note">정답 공개 시 <b>가장 빠르게 정답을 고른 참가자</b>가 당첨! <b>시작 후 '정답 공개'</b>를 누르면 즉시 결과!</div>`;
     } else if (key === "chosung") {
       html += `<label class="field-label" for="rmChoChars">🔤 초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
         <input type="text" id="rmChoChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
@@ -956,17 +922,17 @@
         <label class="field-label" for="rmChoAnswer">정답</label>
         <input type="text" id="rmChoAnswer" maxlength="40" placeholder="예: 서울" value="${escapeHtml(draft.chosung.answer)}">
         <button type="button" class="btn yellow block" id="rmRevealBtn" disabled>🔤 정답 공개</button>
-        <div class="config-note">가장 먼저 맞힌 <b>1~3명</b>에게 100/60/40점! <b>시작 후 '정답 공개'</b>로 바로 마무리할 수 있어요.</div>`;
+        <div class="config-note">가장 먼저 맞힌 <b>당첨 인원(1~3명)</b>이 당첨! <b>시작 후 '정답 공개'</b>로 바로 마무리할 수 있어요.</div>`;
     } else {
       const notes = {
-        lucky: "🎱 로또 추첨기! 참가자마다 <b>내 추첨 번호 #1, #2, #3…</b>이 자동 배정되고, 룰렛 대신 로또 공이 섞여 당첨 공이 트레이로 하나씩 나와요. 당첨 인원만큼 <b>+200점</b>.",
-        reaction: "⏱️ 시작 후 <b>3초 동안 타이머 표시 → 사라짐</b>. 참가자가 10.00초에 가장 가깝게 STOP! 1~3등 100/60/40점.",
+        lucky: "🎱 로또 추첨기! 참가자마다 <b>내 추첨 번호 #1, #2, #3…</b>이 자동 배정되고, 로또 공이 섞여 당첨 공이 트레이로 하나씩 나와요. 당첨 인원만큼 뽑혀요.",
+        reaction: "⏱️ 시작 후 <b>3초 동안 타이머 표시 → 사라짐</b>. 참가자가 10.00초에 가장 가깝게 STOP! 상위 1~3등 당첨.",
         stroop: "🎨 8문제! 글자 뜻이 아니라 <b>글자 색</b>과 같은 버튼을 빠르게. 완주 시간 + 오답당 1초 페널티.",
-        race: "🏃 참가자 전원 달리기! 먼저 결승선을 통과한 <b>당첨 인원</b> 당첨. 100/60/40점.",
-        dog: "🐶 15초 동안 마이크 데시벨 또는 버튼 연타로 강아지 부르기! 상위 1~3명 100/60/40점.",
+        race: "🏃 참가자 전원 달리기! 먼저 결승선을 통과한 <b>당첨 인원</b> 당첨.",
+        dog: "🐶 15초 동안 마이크 데시벨 또는 버튼 연타로 강아지 부르기! 상위 1~3명 당첨.",
         kart: "🏎️ 좌·우 3레인 카트 레이스! 💨부스터 / 🪨장애물. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정.",
-        snowball: "❄️ 20초 · 5번 던지기. 꾹 눌러 충전 후 발사! 골든존(±4)에 맞히면 <b>+40점</b>, 일반 존(±12)은 +20점.",
-        bowling: "🎳 3프레임 스와이프 볼링! 최다 핀 상위 1~3명 100/60/40점.",
+        snowball: "❄️ 20초 · 5번 던지기. 꾹 눌러 충전 후 발사! 골든존(±4)에 맞히면 <b>40점</b>, 일반 존(±12)은 20점.",
+        bowling: "🎳 3프레임 스와이프 볼링! 최다 핀 상위 1~3명 당첨.",
       };
       html += `<div class="config-note">${notes[key] || ""}</div>`;
     }

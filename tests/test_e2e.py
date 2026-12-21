@@ -3,7 +3,7 @@
 
 Starts a real uvicorn server in a subprocess, exercises HTTP & WebSocket flows,
 all 13 games, 3-second countdown, balloon seconds, decibel Top 5, lotto lucky draw,
-demo participants, MC remote (PIN), chat/board, and cleans the server up afterwards.
+demo participants, MC remote (PIN), chat/board, score-free results, and cleans the server up afterwards.
 """
 from __future__ import annotations
 
@@ -164,9 +164,12 @@ async def run_tests():
         assert_true(res.get("ok"), f"join failed: {res}")
         player0 = res["player"]
         assert_true(player0["name"] == "테스터" and player0.get("drawNumber", 0) >= 1, f"bad join player: {player0}")
+        assert_true("score" not in player0, f"cumulative score should be removed from player: {player0}")
         await host.wait_state(lambda s: any(p["id"] == client_id for p in s["players"]), label="host sees real player")
         await aud.wait_state(lambda s: s["phase"] in ("idle", "countdown", "playing", "ended"), label="aud initial state")
         assert_true(any(p["id"] == client_id for p in aud.st["players"]), "public state missing player")
+        assert_true(all("score" not in p for p in aud.st["players"]) and "leaderboard" not in aud.st,
+                    "public state should not expose cumulative score/leaderboard")
         await asyncio.sleep(0.25)
         print(f"   OK: joined as {player0['name']} · lotto ball #{player0['drawNumber']}")
 
@@ -238,18 +241,18 @@ async def run_tests():
         assert_true(r["ok"], r)
         hst = await host.wait_state(lambda s: s["phase"] == "ended", label="clicker ended")
         wins = hst["round"]["winners"]
-        assert_true(len(wins) == 1 and wins[0]["clientId"] == client_id and wins[0]["points"] == 100, f"clicker winner wrong: {wins}")
-        await host.wait_state(lambda s: next(p["score"] for p in s["players"] if p["id"] == client_id) == 100, label="score after clicker")
+        assert_true(len(wins) == 1 and wins[0]["clientId"] == client_id and wins[0].get("count") == 3 and "points" not in wins[0],
+                    f"clicker winner wrong: {wins}")
+        assert_true("leaderboard" not in hst and all("score" not in p for p in hst["players"]),
+                    "host state should not carry cumulative scores after clicker")
         # reset controls
         await aud.wait_state(lambda s: s["phase"] == "ended", label="aud ended")
         r = await remote.rpc("game:winners:reset")
         assert_true(r["ok"], r)
         await host.wait_state(lambda s: s["drawnCount"] == 0, label="winners reset")
         r = await remote.rpc("score:reset")
-        assert_true(r["ok"], r)
-        await host.wait_state(lambda s: next(p["score"] for p in s["players"] if p["id"] == client_id) == 0, label="score reset")
-        await aud.wait_state(lambda s: next(p["score"] for p in s["players"] if p["id"] == client_id) == 0, label="aud score reset")
-        print(f"   OK: countdown→playing ({elapsed_to_playing:.2f}s wait left), input rejected in countdown, clicks=3, reset controls verified")
+        assert_true(r.get("ok") is False, f"score:reset should no longer exist: {r}")
+        print(f"   OK: countdown→playing ({elapsed_to_playing:.2f}s wait left), input rejected in countdown, clicks=3, no cumulative score, reset controls verified")
 
         # 터치터치(clicker) duration: 10/30 presets + custom 5~180s (clamped)
         async def clicker_duration_case(cfg_duration: int, expected: int):
@@ -281,7 +284,8 @@ async def run_tests():
         await remote.rpc("game:control", action="finish")  # reveal
         hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["activeGame"] == "ox", label="ox ended")
         assert_true(hst["round"]["revealed"] and hst["round"]["answer"] == "O", "ox not revealed")
-        assert_true(len(hst["round"]["winners"]) == 1 and hst["round"]["winners"][0]["points"] == 100, f"ox winner wrong: {hst['round']['winners']}")
+        oxw = hst["round"]["winners"]
+        assert_true(len(oxw) == 1 and oxw[0]["clientId"] == client_id and oxw[0].get("choice") == "O" and "points" not in oxw[0], f"ox winner wrong: {oxw}")
 
         # Chosung
         await remote.rpc("game:select", game="chosung")
@@ -361,12 +365,11 @@ async def run_tests():
         await host.wait_state(lambda s: s["round"]["peaks"].get(client_id, 0) >= 104.2, label="decibel peak recorded")
         await remote.rpc("game:control", action="finish")
         hst = await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="decibel ended")
-        assert_true(len(hst["round"]["winners"]) == 1 and abs(hst["round"]["winners"][0]["peakDb"] - 104.2) < 0.2 and hst["round"]["winners"][0]["points"] == 150, f"decibel real winner wrong: {hst['round']['winners']}")
+        assert_true(len(hst["round"]["winners"]) == 1 and abs(hst["round"]["winners"][0]["peakDb"] - 104.2) < 0.2 and "points" not in hst["round"]["winners"][0], f"decibel real winner wrong: {hst['round']['winners']}")
         print("   OK: OX, 초성 auto-end, 눈감고 10초 guard, 풍선 40초/pop & 5초 time-expiry, 데시벨 104.2 dB peak")
 
         # ------------------------------------------------------------ 7. Demo mode
         print("7) 🤖 Demo mode (6 virtual participants) ...")
-        await remote.rpc("score:reset")
         await remote.rpc("game:winners:reset")
         r = await remote.rpc("demo:set", enabled=True)
         assert_true(r["ok"] and r.get("demoEnabled"), r)
@@ -427,7 +430,7 @@ async def run_tests():
         hst = host.st
         lw = hst["round"]["winners"]
         assert_true(len(lw) == 3 and len({w["drawNumber"] for w in lw}) == 3, f"lucky winners wrong: {lw}")
-        assert_true(all(w["points"] == 200 and w.get("drawNumber", 0) > 0 for w in lw), f"lucky winner points/numbers wrong: {lw}")
+        assert_true(all("points" not in w and w.get("drawNumber", 0) > 0 for w in lw), f"lucky winner numbers wrong: {lw}")
         print(f"   OK: lucky lotto drew 3 balls: {[(w['drawNumber'], w['name']) for w in lw]}")
         await remote.rpc("room:config", winnerCount=1, excludeWinners=False)
 
@@ -499,11 +502,11 @@ async def run_tests():
         hst = await finish_if_playing("decibel")
         winners = hst["round"]["winners"]
         assert_true(len(winners) == 5, f"decibel Top 5 expected, got {len(winners)}: {winners}")
-        assert_true([w["points"] for w in winners] == [150, 120, 100, 80, 60], f"decibel points wrong: {[w['points'] for w in winners]}")
+        assert_true(all("points" not in w for w in winners), f"decibel winners should not carry points: {winners}")
         assert_true(all(w.get("peakDb", 0) > 0 for w in winners), "decibel peakDb missing")
         assert_true([w["peakDb"] for w in winners] == sorted([w["peakDb"] for w in winners], reverse=True), "decibel Top5 not sorted desc")
         assert_true(all(w.get("team") in ("A", "B") and w.get("name") for w in winners), "decibel winner team/name missing")
-        print(f"   OK: decibel Top 5 → {[(w['name'], w['peakDb'], w['points']) for w in winners]}")
+        print(f"   OK: decibel Top 5 → {[(w['name'], w['peakDb']) for w in winners]}")
         print("   OK: all 13 games ran in demo mode with live virtual actions")
 
         # ------------------------------------------------------------ 8. Demo OFF cleanup
@@ -518,10 +521,13 @@ async def run_tests():
         assert_true(hst["phase"] == "idle", f"phase after demo off should reset to idle preview: {hst['phase']}")
         print("   OK: virtual participants removed, real player kept, counts restored")
 
-        # final score reset check
-        await remote.rpc("score:reset")
-        await host.wait_state(lambda s: all(p["score"] == 0 for p in s["players"]), label="final score reset")
-        print("   OK: final score reset")
+        # final score-free check
+        hst = host.st
+        assert_true("leaderboard" not in hst and all("score" not in p for p in hst["players"]), "cumulative score still present")
+        assert_true(all("points" not in w for w in hst.get("winnersHistory", [])), "winnersHistory still carries points")
+        r = await remote.rpc("score:reset")
+        assert_true(r.get("ok") is False, f"score:reset should be rejected: {r}")
+        print("   OK: cumulative score system fully removed (no score/leaderboard/points; score:reset rejected)")
 
     print("\n🎉 ALL E2E TESTS PASSED")
 

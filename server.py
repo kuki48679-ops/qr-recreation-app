@@ -32,8 +32,6 @@ HOST_PIN = os.environ.get("HOST_PIN", "1234")
 COUNTDOWN_MS = 3000
 MAX_PLAYERS = 500
 TEAM_NAMES = {"A": "레드팀", "B": "블루팀"}
-POINTS_3 = [100, 60, 40]
-DECIBEL_POINTS = [150, 120, 100, 80, 60]
 DEMO_NAMES = ["하늘", "바다", "구름", "별빛", "태양", "바람"]
 DEMO_CHATS = ["가자!! 🔥", "레드팀 화이팅!", "블루팀 가즈아!", "두구두구…", "👏👏👏", "와 대박!", "집중 집중…", "10초 간다!", "멍멍! 🐶", "🎉🎉"]
 STROOP_COLORS = [
@@ -52,7 +50,7 @@ GAMES = [
     {"key": "clicker", "icon": "⚡", "name": "터치터치", "tag": "스피드", "desc": "10초·30초 또는 원하는 시간 동안 가장 빠르게 연타 배틀!", "color": "#facc15"},
     {"key": "ox", "icon": "⭕❌", "name": "OX 퀴즈", "tag": "퀴즈", "desc": "호스트가 출제한 문제를 O/X로 맞히고 빠른 정답 보너스까지!", "color": "#38bdf8"},
     {"key": "chosung", "icon": "🔤", "name": "초성 퀴즈", "tag": "퀴즈", "desc": "초성과 힌트를 보고 선착순으로 정답을 입력!", "color": "#fb923c"},
-    {"key": "lucky", "icon": "🎲", "name": "럭키 드로우", "tag": "추첨", "desc": "접속자 중 룰렛으로 당첨자를 뽑고 +200점!", "color": "#c084fc"},
+    {"key": "lucky", "icon": "🎲", "name": "럭키 드로우", "tag": "추첨", "desc": "접속자 중 추첨으로 행운의 주인공을 뽑아요!", "color": "#c084fc"},
     {"key": "balloon", "icon": "🎈", "name": "풍선 터뜨리기", "tag": "협동", "desc": "제한 시간 안에 펌프질! 100% 도달 시 팡! 시간 설정 가능.", "color": "#f472b6"},
     {"key": "reaction", "icon": "⏱️", "name": "눈감고 10초", "tag": "감각", "desc": "타이머가 3초 후 사라져요. 10.00초에 가장 가까운 승리!", "color": "#2dd4bf"},
     {"key": "stroop", "icon": "🎨", "name": "색깔 눈치 게임", "tag": "집중", "desc": "글자의 뜻이 아니라 글자의 색과 같은 버튼을 빠르게!", "color": "#f87171"},
@@ -280,8 +278,6 @@ class Hub:
                 result = await self.on_action(client, msg)
             elif typ == "game:winners:reset":
                 result = self.on_reset_winners(client)
-            elif typ == "score:reset":
-                result = self.on_reset_scores(client)
             elif typ == "demo:set":
                 result = await self.on_demo(client, msg)
             elif typ == "host:sync":
@@ -302,41 +298,13 @@ class Hub:
     def public_player(self, p: dict) -> dict:
         return {
             "id": p["client_id"], "name": p["name"], "team": p["team"],
-            "score": p["score"], "connected": p["connected"],
+            "connected": p["connected"],
             "drawNumber": p.get("draw_number", 0),
             "demo": bool(p.get("demo")),
         }
 
     def connected_ids(self) -> list[str]:
         return [cid for cid, p in self.players.items() if p["connected"]]
-
-    def leaderboard(self) -> dict:
-        if self.mode == "team":
-            entries = []
-            for team in ("A", "B"):
-                members = [p for p in self.players.values() if p["team"] == team]
-                entries.append({
-                    "type": "team", "team": team, "name": TEAM_NAMES[team],
-                    "score": sum(p["score"] for p in members),
-                    "members": len(members),
-                    "connectedMembers": sum(1 for p in members if p["connected"]),
-                })
-            entries.sort(key=lambda e: (-e["score"], e["team"]))
-            for i, e in enumerate(entries):
-                e["rank"] = i + 1
-            return {"type": "team", "entries": entries}
-        entries = []
-        ordered = sorted(
-            self.players.values(),
-            key=lambda p: (-p["score"], p["joined_at"], p["client_id"]),
-        )
-        for i, p in enumerate(ordered):
-            entries.append({
-                "type": "player", "id": p["client_id"], "name": p["name"],
-                "team": p["team"], "score": p["score"], "connected": p["connected"],
-                "demo": bool(p.get("demo")), "rank": i + 1,
-            })
-        return {"type": "individual", "entries": entries}
 
     def base_state(self, now: int) -> dict:
         connected = sum(1 for p in self.players.values() if p["connected"])
@@ -353,7 +321,6 @@ class Hub:
             "connectedCount": connected,
             "totalParticipants": len(self.seen_clients),
             "serverTime": now,
-            "leaderboard": self.leaderboard(),
             "players": [self.public_player(p) for p in self.players.values()],
             "drawnCount": len(self.drawn),
             "demoEnabled": self.demo_enabled,
@@ -453,7 +420,7 @@ class Hub:
                 revealed = [
                     {
                         "clientId": c.get("id"), "name": c.get("name"), "team": c.get("team"),
-                        "drawNumber": c.get("drawNumber"), "points": 200, "revealed": True,
+                        "drawNumber": c.get("drawNumber"), "revealed": True,
                     }
                     for c in chosen_records[:k]
                 ]
@@ -683,7 +650,7 @@ class Hub:
                 note = f"이미 같은 이름이 있어 '{name}'(으)로 입장했어요."
             player = {
                 "client_id": cid, "name": name, "team": self.choose_team(requested_team),
-                "score": 0, "connected": True, "joined_at": now, "socket": client,
+                "connected": True, "joined_at": now, "socket": client,
                 "draw_number": self.next_draw_number,
             }
             self.next_draw_number += 1
@@ -911,15 +878,6 @@ class Hub:
         self.queue_broadcast()
         return {"ok": True, "message": "당첨자 목록을 초기화했어요."}
 
-    def on_reset_scores(self, client: Client) -> dict:
-        err = self.require_host(client)
-        if err:
-            return err
-        for p in self.players.values():
-            p["score"] = 0
-        self.queue_broadcast()
-        return {"ok": True, "message": "모든 점수를 초기화했어요."}
-
     # ------------------------------------------------------------------ demo mode (virtual participants)
     async def on_demo(self, client: Client, msg: dict) -> dict:
         err = self.require_host(client)
@@ -942,7 +900,7 @@ class Hub:
                 name = self.unique_name(raw_name)
                 self.players[cid] = {
                     "client_id": cid, "name": name, "team": self.choose_team(None),
-                    "score": 0, "connected": True, "joined_at": now + i,
+                    "connected": True, "joined_at": now + i,
                     "socket": None, "draw_number": self.next_draw_number, "demo": True,
                 }
                 self.next_draw_number += 1
@@ -1267,11 +1225,8 @@ class Hub:
             p = self.players.get(cid)
             if not p:
                 continue
-            add = int(e.get("points", 0))
-            p["score"] += add
             rec = {
                 "clientId": cid, "name": p["name"], "team": p["team"],
-                "points": int(e.get("total_points", add)),
             }
             for k, v in e.items():
                 if k not in ("client_id", "points", "total_points"):
@@ -1281,7 +1236,7 @@ class Hub:
                 self.drawn.add(cid)
                 self.winners_history.append({
                     "clientId": cid, "name": p["name"], "team": p["team"],
-                    "game": r["key"], "points": rec["points"], "at": now,
+                    "game": r["key"], "at": now,
                 })
                 self.winners_history = self.winners_history[-300:]
         r["winners"] = awarded
@@ -1590,7 +1545,7 @@ class Hub:
         order = self.ranked_players(counts)
         entries = []
         for i, cid in enumerate(order[: self.config["winner_count"]]):
-            entries.append({"client_id": cid, "points": POINTS_3[i], "count": counts[cid]})
+            entries.append({"client_id": cid, "count": counts[cid]})
         self.award(r, entries)
         self.begin_finish(r, "⚡ 터치터치 종료! 손가락이 가장 빠른 참가자를 확인하세요!")
         asyncio.create_task(self.emit_sfx("win"))
@@ -1602,23 +1557,19 @@ class Hub:
         r["revealed"] = True
         correct = [(cid, a) for cid, a in r["answers"].items() if a["choice"] == r["answer"] and cid in self.players]
         correct.sort(key=lambda item: (item[1]["at"], item[0]))
-        # Everyone correct gets +30 base.
-        for cid, _ in correct:
-            if cid in self.players:
-                self.players[cid]["score"] += 30
-        bonuses = [70, 50, 30]
         entries = []
-        for i, (cid, a) in enumerate(correct[: self.config["winner_count"]]):
-            bonus = bonuses[i]
+        for cid, a in correct[: self.config["winner_count"]]:
             entries.append({
-                "client_id": cid, "points": bonus, "total_points": 30 + bonus,
-                "choice": a["choice"], "correct": True,
+                "client_id": cid, "choice": a["choice"], "correct": True,
             })
-        self.award(r, entries)
+        awarded = self.award(r, entries)
         r["correct_count"] = len(correct)
-        summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 최속 보너스 1등 +{70 + 30}점!"
         if not correct:
             summary = f"정답은 {r['answer']}! 아쉽게도 정답자가 없어요."
+        elif awarded:
+            summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 가장 빠른 정답자 {awarded[0]['name']}님 당첨!"
+        else:
+            summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명"
         self.begin_finish(r, summary)
         asyncio.create_task(self.emit_sfx("win" if correct else "buzz"))
 
@@ -1631,7 +1582,7 @@ class Hub:
         entries = []
         for i, cid in enumerate(order):
             if cid in self.players:
-                entries.append({"client_id": cid, "points": POINTS_3[i]})
+                entries.append({"client_id": cid})
         self.award(r, entries)
         if entries:
             summary = f"정답은 '{r['answer']}'! 선착순 {len(entries)}명 당첨! 🎉"
@@ -1650,13 +1601,13 @@ class Hub:
             cid = rec.get("id")
             if cid in self.players:
                 entries.append({
-                    "client_id": cid, "points": 200,
+                    "client_id": cid,
                     "drawNumber": rec.get("drawNumber"),
                 })
         self.award(r, entries)
         names = ", ".join(w["name"] for w in r.get("winners", []))
         nums = ", ".join("#%s" % w.get("drawNumber", "?") for w in r.get("winners", []))
-        self.begin_finish(r, f"🎉 럭키 드로우 당첨! {names} ({nums}) · +200점" if names else "당첨자가 없어요.")
+        self.begin_finish(r, f"🎉 럭키 드로우 당첨! {names} ({nums})" if names else "당첨자가 없어요.")
         asyncio.create_task(self.emit_sfx("win"))
 
     # ================================================================== GAME: BALLOON
@@ -1708,12 +1659,12 @@ class Hub:
                 win_team = "A"
             r["winning_team"] = win_team
             members = [cid for cid, p in self.players.items() if p["connected"] and p["team"] == win_team]
-            entries = [{"client_id": cid, "points": 100} for cid in members]
+            entries = [{"client_id": cid} for cid in members]
             self.award(r, entries)
             if reason == "pop":
-                summary = f"💥 팡! {r.get('popped_by_name') or TEAM_NAMES[win_team]}님이 풍선을 터뜨렸어요! {TEAM_NAMES[win_team]} 우승! (+100점)"
+                summary = f"💥 팡! {r.get('popped_by_name') or TEAM_NAMES[win_team]}님이 풍선을 터뜨렸어요! {TEAM_NAMES[win_team]} 우승!"
             else:
-                summary = f"⏰ {r['duration']}초 종료! {TEAM_NAMES[win_team]} 승리! 최종 압력 A {pa:.0f}% · B {pb:.0f}% (+100점)"
+                summary = f"⏰ {r['duration']}초 종료! {TEAM_NAMES[win_team]} 승리! 최종 압력 A {pa:.0f}% · B {pb:.0f}%"
             self.begin_finish(r, summary)
             asyncio.create_task(self.emit_sfx("pop" if reason == "pop" else "win"))
             return
@@ -1728,7 +1679,7 @@ class Hub:
         order = self.ranked_players(pumps)
         entries = []
         for i, cid in enumerate(order[: self.config["winner_count"]]):
-            entries.append({"client_id": cid, "points": POINTS_3[i], "pumps": pumps.get(cid, 0)})
+            entries.append({"client_id": cid, "pumps": pumps.get(cid, 0)})
         self.award(r, entries)
         if reason == "pop":
             summary = f"💥 팡! {r.get('popped_by_name') or '참가자'}님이 풍선을 터뜨렸어요! 최종 압력 100%"
@@ -1751,7 +1702,7 @@ class Hub:
         for i, (cid, s) in enumerate(order[: self.config["winner_count"]]):
             if cid in self.players:
                 entries.append({
-                    "client_id": cid, "points": POINTS_3[i],
+                    "client_id": cid,
                     "elapsed": round(s["elapsed"] / 1000.0, 3),
                     "diff": round(s["diff"] / 1000.0, 3),
                 })
@@ -1790,7 +1741,7 @@ class Hub:
                 cid = row[-1]
                 s = prog[cid]
                 entries.append({
-                    "client_id": cid, "points": POINTS_3[i],
+                    "client_id": cid,
                     "progress": s["progress"], "wrong": s["wrong"],
                     "finishMs": s["finish_ms"],
                 })
@@ -1809,7 +1760,7 @@ class Hub:
         entries = []
         for i, cid in enumerate(r.get("chosen", [])):
             if cid in self.players:
-                entries.append({"client_id": cid, "points": POINTS_3[i]})
+                entries.append({"client_id": cid})
         self.award(r, entries)
         names = ", ".join(w["name"] for w in r.get("winners", []))
         summary = f"🏁 결승선 통과! {names} 당첨! 🎉" if names else "결승선을 통과한 참가자가 없어요."
@@ -1829,7 +1780,7 @@ class Hub:
         entries = []
         for i, cid in enumerate(order[: self.config["winner_count"]]):
             entries.append({
-                "client_id": cid, "points": POINTS_3[i],
+                "client_id": cid,
                 "level": round(levels.get(cid, 0.0), 1),
             })
         awarded = self.award(r, entries)
@@ -1910,9 +1861,9 @@ class Hub:
             win_team = teams[0]
             r["winning_team"] = win_team
             members = [cid for cid, p in self.players.items() if p["connected"] and p["team"] == win_team]
-            entries = [{"client_id": cid, "points": 100} for cid in members]
+            entries = [{"client_id": cid} for cid in members]
             self.award(r, entries)
-            summary = f"🏎️ {TEAM_NAMES[win_team]} 우승! 평균 진행률 {stats[win_team]['avg']:.0f}% (+100점)"
+            summary = f"🏎️ {TEAM_NAMES[win_team]} 우승! 평균 진행률 {stats[win_team]['avg']:.0f}%"
             self.begin_finish(r, summary)
             asyncio.create_task(self.emit_sfx("win"))
             return
@@ -1934,7 +1885,7 @@ class Hub:
         entries = []
         for i, (cid, ps) in enumerate(items[: self.config["winner_count"]]):
             entries.append({
-                "client_id": cid, "points": POINTS_3[i],
+                "client_id": cid,
                 "progress": round(ps["progress"], 1), "boosts": ps["boosts"],
             })
         awarded = self.award(r, entries)
@@ -1966,7 +1917,7 @@ class Hub:
             if scores.get(cid, 0) <= 0:
                 continue
             entries.append({
-                "client_id": cid, "points": POINTS_3[i],
+                "client_id": cid,
                 "score": scores.get(cid, 0), "throws": r["throws"].get(cid, 0),
             })
         awarded = self.award(r, entries)
@@ -2050,7 +2001,7 @@ class Hub:
             if ps["total"] <= 0:
                 continue
             entries.append({
-                "client_id": cid, "points": POINTS_3[i],
+                "client_id": cid,
                 "total": ps["total"], "frames": ps["frame"],
             })
         awarded = self.award(r, entries)
@@ -2074,7 +2025,7 @@ class Hub:
         entries = []
         for i, cid in enumerate(eligible[:5]):
             entries.append({
-                "client_id": cid, "points": DECIBEL_POINTS[i],
+                "client_id": cid,
                 "peakDb": round(peaks.get(cid, 0.0), 1), "rank": i + 1,
             })
         awarded = self.award(r, entries)

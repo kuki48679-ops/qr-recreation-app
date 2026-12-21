@@ -147,11 +147,11 @@
     btnFullscreen: $("btnFullscreen"), btnStageExit: $("btnStageExit"),
     hostStage: $("hostStage"), danmakuLayer: $("danmakuLayer"), freeBoardLayer: $("freeBoardLayer"),
     countdownOverlay: $("countdownOverlay"),
-    leaderboardList: $("leaderboardList"), lbMeta: $("lbMeta"), gamesGrid: $("gamesGrid"),
+    gamesGrid: $("gamesGrid"),
     configPanel: $("configPanel"), winnerCountSeg: $("winnerCountSeg"),
     excludeWinnersToggle: $("excludeWinnersToggle"), liveRoundControls: $("liveRoundControls"),
     btnStart: $("btnStart"), btnDeselect: $("btnDeselect"), btnResetWinners: $("btnResetWinners"),
-    btnResetScores: $("btnResetScores"), btnResetAll: $("btnResetAll"),
+    btnResetAll: $("btnResetAll"),
     progressMeta: $("progressMeta"), roundInfoNote: $("roundInfoNote"), sidebar: $("sidebar"),
     miniQr: $("miniQr"), footerJoinUrl: $("footerJoinUrl"), btnCopyJoin: $("btnCopyJoin"),
     participantChips: $("participantChips"),
@@ -194,16 +194,10 @@
         toast(res.message || (res.ok ? "당첨자 목록을 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
       }).catch(function (e) { toast(e.message, "err"); });
     });
-    els.btnResetScores.addEventListener("click", function () {
-      if (!window.confirm("모든 참가자의 점수를 0점으로 초기화할까요?")) return;
-      rt.rpc("score:reset").then(function (res) {
-        toast(res.message || (res.ok ? "점수를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
-      }).catch(function (e) { toast(e.message, "err"); });
-    });
     els.btnResetAll.addEventListener("click", function () {
-      if (!window.confirm("점수와 당첨자 목록을 모두 초기화할까요?")) return;
-      Promise.all([rt.rpc("score:reset"), rt.rpc("game:winners:reset")]).then(function () {
-        toast("점수와 당첨자 목록을 모두 초기화했어요.", "ok");
+      if (!window.confirm("당첨자 목록을 모두 초기화할까요?")) return;
+      rt.rpc("game:winners:reset").then(function (res) {
+        toast(res.message || (res.ok ? "당첨자 목록을 모두 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
       }).catch(function (e) { toast(e.message, "err"); });
     });
 
@@ -506,7 +500,6 @@
   // ------------------------------------------------------------------ sidebar
   function renderSidebar() {
     if (!state) return;
-    renderLeaderboard();
     renderGamesActive();
     renderProgressControls();
     if (lastConfigKey !== (state.activeGame || "__none__")) {
@@ -515,47 +508,6 @@
     }
     renderParticipantChips();
     updateProgressNote();
-  }
-
-  function renderLeaderboard() {
-    const lb = state.leaderboard || { type: "individual", entries: [] };
-    if (lb.type === "team") {
-      els.lbMeta.textContent = "팀전 · 팀 점수 합산";
-      const maxScore = Math.max(1, ...lb.entries.map(function (e) { return e.score; }));
-      if (!lb.entries.length) {
-        els.leaderboardList.innerHTML = `<div class="empty-note">아직 참여자가 없어요.</div>`;
-        return;
-      }
-      els.leaderboardList.innerHTML = lb.entries.map(function (e) {
-        return `<div class="lb-team-row ${e.rank === 1 ? "top1" : ""}">
-          <span class="lb-rank" style="font-family:var(--mono);font-weight:900;color:${e.rank === 1 ? "var(--yellow)" : "var(--muted)"}">${e.rank}위</span>
-          <div style="min-width:0">
-            <div class="lb-team-name team-${e.team === "B" ? "b" : "a"}">${escapeHtml(e.name)} <span class="muted small">(${e.members}명)</span></div>
-            <div class="lb-teambar team-${e.team === "B" ? "b" : "a"}"><span style="width:${Math.round(e.score / maxScore * 100)}%"></span></div>
-          </div>
-          <span class="lb-score">${e.score}점</span>
-        </div>`;
-      }).join("");
-      return;
-    }
-    els.lbMeta.textContent = "개인전 · 상위 12명";
-    const entries = lb.entries.slice(0, 12);
-    if (!entries.length) {
-      els.leaderboardList.innerHTML = `<div class="empty-note">아직 참여자가 없어요.<br>QR을 찍고 입장하면 여기에 순위가 나타납니다!</div>`;
-      return;
-    }
-    els.leaderboardList.innerHTML = entries.map(function (e) {
-      return `<div class="lb-row ${e.rank <= 3 ? "top" + e.rank : ""}">
-        <span class="lb-rank">${e.rank}</span>
-        <span class="lb-name">
-          <span class="${e.connected ? "lb-online" : "lb-offline"}"></span>
-          <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(e.name)}</span>
-          ${e.demo ? `<span class="demo-tag">봇</span>` : ""}
-          ${state.mode === "team" ? `<span class="team-pill ${e.team === "B" ? "team-b" : "team-a"}">${teamName(e.team)}</span>` : ""}
-        </span>
-        <span class="lb-score">${e.score}점</span>
-      </div>`;
-    }).join("");
   }
 
   function renderGamesActive() {
@@ -611,17 +563,17 @@
       const parts = [];
       if (state.phase === "countdown") parts.push("⏳ <b>3초 카운트다운</b> 후 자동 시작됩니다.");
       else if (state.phase === "playing") parts.push("🟢 진행 중 — 결과 공개/종료 버튼으로 바로 마무리할 수 있어요.");
-      else if (state.phase === "ended") parts.push("🏁 라운드 종료 — 점수가 자동 반영됐어요.");
+      else if (state.phase === "ended") parts.push("🏁 라운드 종료 — 결과와 당첨자를 확인하세요.");
       else parts.push("🎬 무대에 미리보기가 표시되고 있어요. 아래 <b>시작</b>을 누르면 3초 카운트다운 후 시작!");
       if (state.activeGame === "balloon") {
         const dur = (state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.balloon.duration;
         parts.push(`현재 설정: <b>${dur}초</b> · 100% 팡! 또는 시간 종료 시 우승자 결정.`);
       }
-      if (state.activeGame === "decibel") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.decibel.duration}초</b> · Top 5 시상 150 / 120 / 100 / 80 / 60점 · 마이크 또는 버튼 폴백.`);
-      if (state.activeGame === "ox") parts.push("정답자 +30 · 빠른 정답 보너스 1등 +70 / 2등 +50 / 3등 +30.");
+      if (state.activeGame === "decibel") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.decibel.duration}초</b> · 최고 데시벨 Top 5 시상 · 마이크 또는 버튼 폴백.`);
+      if (state.activeGame === "ox") parts.push("정답 공개 시 가장 빠르게 정답을 고른 참가자가 당첨!");
       if (state.activeGame === "clicker") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.clicker.duration}초</b>.`);
-      if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출 · 각 +200점.`);
-      if (state.activeGame === "lucky") parts.push("당첨 인원만큼 +200점 · 룰렛이 멈춘 자리가 첫 번째 당첨!");
+      if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출.`);
+      if (state.activeGame === "lucky") parts.push("당첨 공이 배출되는 순서대로 당첨! '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.");
       html = `<b>${g ? g.icon + " " + escapeHtml(g.name) : ""}</b> — ${parts.join(" ")}`;
     }
     if (els.roundInfoNote.dataset.html !== html) {
@@ -635,7 +587,7 @@
     els.participantChips.innerHTML = players.length
       ? players.map(function (p) {
           const initial = (p.name || "?").slice(0, 1);
-          return `<span class="p-chip ${p.connected ? "" : "offline"} ${p.demo ? "demo" : ""}" title="${escapeHtml(p.name)} · ${p.score}점${p.demo ? " · 시연 참가자" : ""}">
+          return `<span class="p-chip ${p.connected ? "" : "offline"} ${p.demo ? "demo" : ""}" title="${escapeHtml(p.name)}${p.demo ? " · 시연 참가자" : ""}">
             <span class="pc-dot ${p.demo ? "demo" : (p.team === "B" ? "team-b" : "team-a")}">${p.demo ? "🤖" : escapeHtml(initial)}</span>${escapeHtml(p.name)}
           </span>`;
         }).join("")
@@ -712,7 +664,7 @@
 
     if (key === "clicker") {
       html += durationControlHtml("clickerDur", [10, 30], draft.clicker.duration, 5, 180, "터치터치 시간");
-      html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>에게 100/60/40점. <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
+      html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>이 당첨! <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
     } else if (key === "ox") {
       html += `<label class="field-label" for="oxQuestion">문제</label>
         <textarea id="oxQuestion" maxlength="200" placeholder="예: 대한민국의 수도는 서울이다.">${escapeHtml(draft.ox.question)}</textarea>
@@ -721,7 +673,7 @@
           <button type="button" data-ans="O" class="${draft.ox.answer === "O" ? "active" : ""}" style="flex:1">⭕ O</button>
           <button type="button" data-ans="X" class="${draft.ox.answer === "X" ? "active" : ""}" style="flex:1">❌ X</button>
         </div>
-        <div class="config-note">정답자 전원 <b>+30점</b> · 빠른 정답 보너스 <b>1등 +70 / 2등 +50 / 3등 +30</b> (최대 총 100/80/60점).</div>`;
+        <div class="config-note">정답 공개 시 <b>가장 빠르게 정답을 고른 참가자</b>가 당첨! (당첨 인원만큼 선착순)</div>`;
     } else if (key === "chosung") {
       html += `<label class="field-label" for="chosungChars">초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
         <input type="text" id="chosungChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
@@ -729,23 +681,23 @@
         <input type="text" id="chosungHint" maxlength="90" placeholder="예: 대한민국의 수도" value="${escapeHtml(draft.chosung.hint)}">
         <label class="field-label" for="chosungAnswer">정답</label>
         <input type="text" id="chosungAnswer" maxlength="40" placeholder="예: 서울" value="${escapeHtml(draft.chosung.answer)}">
-        <div class="config-note">가장 먼저 정답을 제출한 <b>1~3명</b>에게 100/60/40점. 오타/띄어쓰기는 일부 허용(띄어쓰기 무시).</div>`;
+        <div class="config-note">가장 먼저 정답을 제출한 <b>당첨 인원(1~3명)</b>이 당첨! 오타/띄어쓰기는 일부 허용(띄어쓰기 무시).</div>`;
     } else if (key === "balloon") {
       html += durationControlHtml("balloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180, "풍선 제한 시간");
       html += `<div class="config-note">⏱ <b>${draft.balloon.duration}초</b> 카운트다운! 압력이 <b>100%</b>에 도달하면 즉시 💥팡!, 시간이 먼저 끝나면 그 시점의 <b>최종 압력/순위</b>로 우승자를 정합니다. 팀전에서는 두 팀 풍선이 경쟁해요.</div>`;
     } else if (key === "decibel") {
       html += durationControlHtml("decibelDur", [10, 15, 20], draft.decibel.duration, 5, 60, "데시벨 배틀 시간");
-      html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! <b>1등 +150 · 2등 +120 · 3등 +100 · 4등 +80 · 5등 +60점</b>. 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
+      html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
     } else {
       const notes = {
-        lucky: "<b>룰렛이 멈춘 자리</b>의 참가자가 첫 번째 당첨! 당첨 인원만큼 각 <b>+200점</b>. '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 룰렛에서 빠집니다.",
-        reaction: "시작 후 <b>3초 동안 타이머 표시</b> → 사라짐 → 참가자들이 10.00초에 가장 가깝게 STOP! 1~3등에게 100/60/40점.",
+        lucky: "<b>로또 추첨기</b>가 당첨 공을 하나씩 배출! <b>당첨 인원</b>만큼 뽑히며, '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.",
+        reaction: "시작 후 <b>3초 동안 타이머 표시</b> → 사라짐 → 참가자들이 10.00초에 가장 가깝게 STOP! 상위 1~3등 당첨.",
         stroop: "총 <b>8문제</b>. 글자의 뜻이 아니라 <b>글자 색</b>과 같은 색 버튼을 누르세요. 완주 시간 + 오답당 1초 페널티로 순위 결정!",
-        race: "참가자 전원이 트랙을 달리고, 먼저 결승선을 통과한 <b>당첨 인원</b>이 당첨! 100/60/40점.",
-        dog: "<b>15초</b> 동안 마이크로 가장 크게 강아지를 부르거나, 조용한 환경에서는 🐶 버튼 연타로 도전! 상위 1~3명에게 100/60/40점.",
-        kart: "<b>3레인</b> 카트 레이스. 좌/우로 레인을 바꿔 💨부스터를 먹고 🪨장애물을 피하세요. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정(+100점).",
-        snowball: "<b>20초 · 5번 던지기</b>. 꾹 눌러 충전 후 손을 떼어 발사! 움직이는 골든존(±4)에 맞히면 <b>+40점</b>, 일반 존(±12)은 +20점.",
-        bowling: "<b>3프레임</b> 스와이프/터치 볼링. 각 프레임 최대 2번 굴려 총 핀 수로 순위 결정! 상위 1~3명에게 100/60/40점.",
+        race: "참가자 전원이 트랙을 달리고, 먼저 결승선을 통과한 <b>당첨 인원</b>이 당첨!",
+        dog: "<b>15초</b> 동안 마이크로 가장 크게 강아지를 부르거나, 조용한 환경에서는 🐶 버튼 연타로 도전! 상위 1~3명 당첨.",
+        kart: "<b>3레인</b> 카트 레이스. 좌/우로 레인을 바꿔 💨부스터를 먹고 🪨장애물을 피하세요. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정.",
+        snowball: "<b>20초 · 5번 던지기</b>. 꾹 눌러 충전 후 손을 떼어 발사! 움직이는 골든존(±4)에 맞히면 <b>40점</b>, 일반 존(±12)은 20점.",
+        bowling: "<b>3프레임</b> 스와이프/터치 볼링. 각 프레임 최대 2번 굴려 총 핀 수로 순위 결정! 상위 1~3명 당첨.",
       };
       html += `<div class="config-note">${notes[key] || escapeHtml(g.help)}</div>`;
     }
@@ -852,7 +804,7 @@
     if ((round.key === "kart" || round.key === "balloon") && round.winningTeam && round.winners.length > 3) {
       const names = round.winners.map(function (w) { return w.name; });
       return `<div class="winners-strip">
-        <span class="winner-pill rank-1"><span class="rank">1</span>🏆 ${teamName(round.winningTeam)} 우승! <span class="wr-pts">+100점</span></span>
+        <span class="winner-pill rank-1"><span class="rank">1</span>🏆 ${teamName(round.winningTeam)} 우승!</span>
         <span class="feed-chip">${escapeHtml(names.slice(0, 10).join(", "))}${names.length > 10 ? " 외 " + (names.length - 10) + "명" : ""}</span>
       </div>`;
     }
@@ -863,7 +815,6 @@
         <span>${escapeHtml(w.name)}</span>
         ${st.mode === "team" ? `<span class="team-pill ${w.team === "B" ? "team-b" : "team-a"}">${teamName(w.team)}</span>` : ""}
         ${extra ? `<span class="wr-extra">${escapeHtml(extra)}</span>` : ""}
-        <span class="wr-pts">+${w.points}점</span>
       </span>`;
     }).join("") + `</div>`;
   }
@@ -1022,7 +973,6 @@
                       <div class="ls-name">${escapeHtml(w.name)}</div>
                       <div class="ls-sub">${st.mode === "team" ? teamName(w.team) + " · " : ""}로또 당첨 번호 #${num}${ended ? " · 추첨 완료" : " · 방금 배출!"}</div>
                     </div>
-                    <span class="ls-pts">+200점</span>
                   </div>`;
                 }
                 return `<div class="lotto-slot">
@@ -1316,7 +1266,6 @@
               <span class="t5-name">${escapeHtml(w.name)}</span>
               <span class="team-pill ${w.team === "B" ? "team-b" : "team-a"}">${teamName(w.team)}</span>
               <span class="t5-db">${Number(w.peakDb).toFixed(1)} dB</span>
-              <span class="t5-pts">+${w.points}점</span>
             </div>`;
           }).join("") || `<div class="empty-note">기록된 데시벨이 없어요.</div>`}
         </div>`;

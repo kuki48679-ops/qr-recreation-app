@@ -4,7 +4,7 @@
 Runs headless Chromium against a temporary local server and checks the real
 /host, /remote, and /join pages together: console errors, demo participants,
 balloon 15/20/30/40/60 presets, unsynced countdown DOM, lucky lotto canvas/tray,
-OX/clicker/decibel audience controllers, and remote ↔ host sync.
+OX/clicker/decibel audience controllers, score-free round results, and remote ↔ host sync.
 """
 from __future__ import annotations
 
@@ -72,8 +72,12 @@ def main():
             host.goto(BASE + "/host", wait_until="load")
             host.wait_for_selector(".game-card")
             assert host.locator(".game-card").count() == 13, "host game grid should have 13 games"
-            assert "13종" in host.locator(".side-head").nth(1).inner_text()
-            print("OK host loaded: 13 game cards")
+            assert "13종" in host.locator(".side-head").nth(0).inner_text()
+            assert host.locator("#leaderboardList").count() == 0, "cumulative leaderboard card should be removed"
+            assert host.locator("#btnResetScores").count() == 0, "score reset button should be removed"
+            assert "실시간 순위" not in host.locator("body").inner_text(), "cumulative leaderboard title still present"
+            assert "점수 초기화" not in host.locator("body").inner_text(), "점수 초기화 label still present"
+            print("OK host loaded: 13 game cards, no cumulative leaderboard/score reset")
 
             # 2. Remote PIN login
             remote.goto(BASE + "/remote", wait_until="load")
@@ -83,7 +87,11 @@ def main():
             remote.wait_for_selector("#remoteShell", state="visible", timeout=5000)
             remote.wait_for_selector(".remote-game-btn")
             assert remote.locator(".remote-game-btn").count() == 13, "remote should list 13 games"
-            print("OK remote PIN login + 13 games")
+            assert remote.locator("#rmLeaderboard").count() == 0 and remote.locator("#rmResetScores").count() == 0, "remote cumulative leaderboard/score reset should be removed"
+            remote_body = remote.locator("body").inner_text()
+            assert "전체 누적 순위" not in remote_body and "점수 초기화" not in remote_body, "remote still shows cumulative score UI"
+            assert remote.locator("#rmLiveSection").count() == 1 and remote.locator("#rmRoundSection").count() == 1
+            print("OK remote PIN login + 13 games, no cumulative leaderboard/score reset")
 
             # 3. Demo mode ON via remote
             remote.click("#rmTDemo")
@@ -101,7 +109,9 @@ def main():
             aud.wait_for_function("document.querySelector('#audMyLottoBar').textContent.includes('내 추첨 번호')", timeout=3000)
             assert "로또 볼" in aud.locator("#audMyLottoBar").inner_text()
             assert aud.locator("#chatDock:not(.hidden)").count() == 1
-            print("OK audience joined, own lotto ball visible:", aud.locator("#audMyLottoBar").inner_text().replace("\n", " / "))
+            assert aud.locator("#ascScore").count() == 0, "audience cumulative score display should be removed"
+            assert "내 점수" not in aud.locator(".aud-status-card").inner_text(), "audience 내 점수 label still shown"
+            print("OK audience joined, own lotto ball visible (no 내 점수):", aud.locator("#audMyLottoBar").inner_text().replace("\n", " / "))
 
             # 5. Balloon config presets & countdown
             remote.click('.remote-game-btn[data-game="balloon"]')
@@ -158,7 +168,10 @@ def main():
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
             assert remote.locator("#rmRoundResults .rrl-row.winner").count() >= 1, "remote ended round should mark winner badge"
+            winner_text = remote.locator("#rmRoundResults .rrl-row.winner").first.inner_text()
+            assert "🏆 당첨" in winner_text and "+" not in winner_text, f"remote winner badge should be 🏆 당첨 without +점수: {winner_text}"
             assert remote.locator("#rmRoundSummary").is_visible(), "remote ended round summary should be visible"
+            assert "+100점" not in remote.locator("#rmRoundSummary").inner_text(), "team/round summary should not show +점수"
             remote.screenshot(path=str(SHOTS / "remote-balloon-results.png"))
             print("OK remote stop ended balloon round + remote shows round result (1~5등)")
 
@@ -180,7 +193,10 @@ def main():
             host.wait_for_function("document.querySelectorAll('.lotto-slot.revealed').length === 3", timeout=9000)
             host.wait_for_selector(".game-stage.gs-ended", timeout=7000)
             assert host.locator(".lotto-slot.revealed .lotto-ball").count() == 3
+            assert "+200" not in host.locator(".lotto-tray").inner_text(), "lucky tray should not show +200점"
             aud.wait_for_selector("#controller .winners-mobile-list, #controller .lotto-celebrate", timeout=3000)
+            assert "+200" not in aud.locator("#controller").inner_text(), "audience lucky result should not show +200점"
+            assert "🏆" in aud.locator("#controller").inner_text() or "당첨" in aud.locator("#controller").inner_text()
             host.screenshot(path=str(SHOTS / "host-lucky-ended.png"))
             aud.screenshot(path=str(SHOTS / "audience-lucky-ended.png"))
             print("OK lucky lotto machine: 3 balls revealed into tray + audience results")
@@ -223,8 +239,10 @@ def main():
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
-            assert "회" in remote.locator("#rmRoundResults").inner_text(), "remote clicker round result should show click count"
-            print("OK 터치터치: audience taps reach host stage, remote result shows clicks, remote stop")
+            c_res = remote.locator("#rmRoundResults").inner_text()
+            assert "회" in c_res and "🏆 당첨" in c_res and "+" not in c_res, f"remote clicker round result wrong (click count + 🏆 당첨, no points): {c_res}"
+            assert "+100" not in host.locator(".winners-strip").inner_text(), "host clicker winner strip should not show +점수"
+            print("OK 터치터치: audience taps reach host stage, remote result shows clicks + 🏆 당첨 (no points), remote stop")
 
             # 8. OX quiz input + answer + reveal from remote
             remote.click('.remote-game-btn[data-game="ox"]')
@@ -244,7 +262,9 @@ def main():
             remote.click("#rmRevealBtn")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             assert "정답을 공개" in remote.locator("#rmRevealBtn").inner_text() or remote.locator("#rmRevealBtn").is_disabled()
-            print("OK OX: remote question/answer inputs → audience 선택 → remote reveal")
+            ox_res = remote.locator("#rmRoundResults").inner_text()
+            assert "🏆 당첨" in ox_res and "+" not in ox_res, f"remote OX round result wrong: {ox_res}"
+            print("OK OX: remote question/answer inputs → audience 선택 → remote reveal (🏆 당첨, no points)")
 
             # 9. Decibel presets + fallback tap → Top 5 host
             remote.click('.remote-game-btn[data-game="decibel"]')
@@ -269,10 +289,13 @@ def main():
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
             remote.wait_for_function("document.querySelectorAll('#rmRoundResults .rrl-row').length === 5", timeout=4000)
             dec_result_text = remote.locator("#rmRoundResults").inner_text()
-            assert "dB" in dec_result_text and "+150점" in dec_result_text, f"remote decibel round result wrong: {dec_result_text}"
-            assert remote.locator("#rmLeaderboard .rlb-row").count() == 5, "remote overall Top 5 leaderboard should show 5 rows"
+            assert "dB" in dec_result_text and "🏆 당첨" in dec_result_text, f"remote decibel round result wrong: {dec_result_text}"
+            assert "점" not in dec_result_text and "+150점" not in dec_result_text, f"decibel result should not show cumulative points: {dec_result_text}"
+            assert remote.locator("#rmLeaderboard").count() == 0, "remote overall cumulative leaderboard should be removed"
+            assert host.locator(".t5-pts").count() == 0, "host decibel Top 5 should not show +점수"
+            assert "+150" not in host.locator(".decibel-top5").inner_text()
             remote.screenshot(path=str(SHOTS / "remote-decibel-results.png"))
-            print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host + remote round result 1~5등")
+            print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host + remote round result 1~5등 (no points)")
 
             # 10. Host header / remote stage toggles sync
             host.click("#btnStageOnly")
