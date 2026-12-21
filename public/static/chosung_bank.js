@@ -293,6 +293,19 @@
     return chosungApplyDeckIndex(cs, 0);
   }
 
+  // 자동/수동 다음 문제로 라운드가 넘어가면, 로컬 설정 덱 위치를 현재 라운드와 맞춥니다
+  // (로컬 덱의 같은 위치 문제가 실행 중인 문제와 같을 때만).
+  function chosungSyncDraftToRound(cs, r) {
+    if (!r || r.key !== "chosung" || !r.deckPos || !chosungDeckValid(cs)) return false;
+    const pos = Number(r.deckPos) - 1;
+    if (pos < 0 || pos >= cs.deck.length) return false;
+    const view = chosungDeckItem({ category: cs.category, deck: cs.deck, deckIndex: pos });
+    if (!view || view.answer !== r.answer || view.chosung !== r.chosung) return false;
+    if (Number(cs.deckIndex) === pos && cs.answer === view.answer && cs.chosung === view.chosung) return false;
+    chosungApplyDeckIndex(cs, pos);
+    return true;
+  }
+
   function chosungRoundMeta(cs) {
     const valid = chosungDeckValid(cs);
     const item = valid ? chosungDeckItem(cs) : null;
@@ -473,6 +486,7 @@
   Q.chosungApplyDeckIndex = chosungApplyDeckIndex;
   Q.chosungDrawAndApply = chosungDrawAndApply;
   Q.chosungRoundMeta = chosungRoundMeta;
+  Q.chosungSyncDraftToRound = chosungSyncDraftToRound;
   Q.chosungConfigHtml = chosungConfigHtml;
   Q.bindChosungConfig = bindChosungConfig;
 })();

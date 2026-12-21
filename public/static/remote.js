@@ -12,6 +12,8 @@
   let serverOffset = 0;
   let remoteAuthorized = false;
   let lastCfgKey = "__none__";
+  let lastRoundSig = "";
+  let draftEditedSinceRound = false;
   let connectedOnce = false;
 
   const DRAFT_KEY = "qrrec_remote_draft_v1";
@@ -143,8 +145,8 @@
       }).catch(function (e) { toast(e.message, "err"); });
     });
 
-    els.rmStart.addEventListener("click", startRound);
-    els.rmNext.addEventListener("click", startRound);
+    els.rmStart.addEventListener("click", onStartOrNext);
+    els.rmNext.addEventListener("click", onStartOrNext);
     els.rmStop.addEventListener("click", function () {
       if (!state || !state.activeGame) return;
       rt.rpc("game:control", { action: "finish" }).then(function (res) {
@@ -253,6 +255,20 @@
     state = st;
     serverOffset = st.serverTime - Date.now();
     els.remoteTitle.textContent = st.title;
+
+    // OX/초성 문제가 다음으로 넘어가면(자동/수동) 로컬 설정 덱 위치도 실행 중인 문제와 맞춥니다.
+    const roundSig = (st.round && !st.round.preview && (st.activeGame === "ox" || st.activeGame === "chosung"))
+      ? st.activeGame + ":" + (st.round.startedAt || 0) : "";
+    if (roundSig !== lastRoundSig) { lastRoundSig = roundSig; draftEditedSinceRound = false; }
+    if (!draftEditedSinceRound && st.round && !st.round.preview) {
+      if (st.activeGame === "ox" && Q.oxSyncDraftToRound && Q.oxSyncDraftToRound(draft.ox, st.round)) {
+        saveDraft();
+        if (lastCfgKey === "ox") renderConfig("ox");
+      } else if (st.activeGame === "chosung" && Q.chosungSyncDraftToRound && Q.chosungSyncDraftToRound(draft.chosung, st.round)) {
+        saveDraft();
+        if (lastCfgKey === "chosung") renderConfig("chosung");
+      }
+    }
 
     // Status tiles & actions
     els.rsLive.textContent = st.connectedCount;
@@ -408,6 +424,8 @@
     else if (st.phase === "countdown") startLabel = "⏳ 카운트다운 중…";
     else if (st.phase === "playing") startLabel = "🔄 처음부터 다시 시작";
     else if (st.phase === "ended") startLabel = "🔄 한 판 더 시작!";
+    const qNext = quizNextInfo(st);
+    if (qNext) startLabel = `▶ 다음 문제 (${qNext.pos}/${qNext.total})`;
     els.rmStart.textContent = startLabel;
 
     // Stop button
@@ -417,6 +435,7 @@
 
     els.rmDeselect.disabled = !st.activeGame;
     els.rmNext.disabled = noGame || st.phase === "countdown";
+    els.rmNext.textContent = qNext ? `▶ 다음 문제 (${qNext.pos}/${qNext.total})` : "🔄 다음 라운드";
   }
 
   function updateRevealButton() {
@@ -562,6 +581,7 @@
       } else {
         out.boardNote = "⏳ 정답을 공개하면 OX 포인트 순위 1~5등이 여기에 표시됩니다.";
       }
+      if (rv && r.hasNext && !r.autoNextAt) out.note = `▶ 다음 문제 (${r.nextPos}/${r.deckTotal || 10}) 대기 중 — ▶ 다음 문제 버튼을 누르세요!`;
       return out;
     }
 
@@ -623,6 +643,7 @@
       }
       out.extraHtml = csExtra;
       if (isEnded && r.setComplete) out.note = `🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등!`;
+      else if (isEnded && r.hasNext && !r.autoNextAt) out.note = `▶ 다음 문제 (${r.nextPos}/${r.deckTotal || 10}) 대기 중 — ▶ 다음 문제 버튼을 누르세요!`;
       return out;
     }
 
@@ -1127,8 +1148,8 @@
     if (key === "decibel") bindDuration("rmDecibelDur", draft.decibel, 5, 60, "rmDecibelDurLabel");
     if (key === "ox") {
       Q.bindOxConfig("rmOx", draft.ox, {
-        onEdit: saveDraft,
-        onRerender: function () { saveDraft(); renderConfig("ox"); },
+        onEdit: function () { draftEditedSinceRound = true; saveDraft(); updateNowAndButtons(); },
+        onRerender: function () { draftEditedSinceRound = true; saveDraft(); renderConfig("ox"); },
       });
       const rmOxResetPts = document.getElementById("rmOxResetPointsBtn");
       if (rmOxResetPts) rmOxResetPts.addEventListener("click", function () {
@@ -1146,8 +1167,8 @@
     }
     if (key === "chosung") {
       Q.bindChosungConfig("rmCs", draft.chosung, {
-        onEdit: saveDraft,
-        onRerender: function () { saveDraft(); renderConfig("chosung"); },
+        onEdit: function () { draftEditedSinceRound = true; saveDraft(); updateNowAndButtons(); },
+        onRerender: function () { draftEditedSinceRound = true; saveDraft(); renderConfig("chosung"); },
       });
       const rmCsResetPts = document.getElementById("rmChosungResetPointsBtn");
       if (rmCsResetPts) rmCsResetPts.addEventListener("click", function () {
@@ -1173,6 +1194,31 @@
       });
     }
     updateRevealButton();
+  }
+
+  // OX/초성 덱이 정답 공개(ended) 상태이고 다음 문제가 남아 있으면 ▶ 다음 문제 정보를 돌려줍니다.
+  function quizNextInfo(st) {
+    st = st || state;
+    if (!st || !st.round || st.round.preview) return null;
+    if (draftEditedSinceRound) return null;   // 설정 패널에서 문제를 직접 고쳤으면 그 문제를 시작하도록 양보
+    const key = st.activeGame;
+    if (key !== "ox" && key !== "chosung") return null;
+    if (st.phase !== "ended" || st.round.key !== key || !st.round.deckTotal || !st.round.hasNext) return null;
+    return { key: key, pos: Number(st.round.nextPos) || (Number(st.round.deckPos) + 1), total: Number(st.round.deckTotal) };
+  }
+
+  function requestNextQuestion() {
+    const info = quizNextInfo();
+    if (!info) return false;
+    rt.rpc(info.key + ":next").then(function (res) {
+      if (!res.ok) toast(res.message || "다음 문제로 넘기지 못했어요.", res.setComplete ? "warn" : "err", 1800);
+    }).catch(function (e) { toast(e.message, "err"); });
+    return true;
+  }
+
+  function onStartOrNext() {
+    if (requestNextQuestion()) return;   // 수동 모드(자동 OFF)에서는 ▶ 다음 문제로 덱을 이어서 출제
+    startRound();
   }
 
   function startRound() {
@@ -1279,6 +1325,7 @@
         <div class="rms-meta-line"><span id="rmsOxAnswered">제출 ${r.answeredCount || 0}명</span>${revealed ? ` · 정답 <b>${ans || ""}</b> · 정답자 <b>${correctN}</b>명` : " · 정답 공개 대기 중…"}</div>
         ${revealed && r.explain ? `<div class="rms-explain">💡 ${escapeHtml(r.explain)}</div>` : ""}
         ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b id="rmsAutoNext" data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
+        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10}) · 아래 ▶ 다음 문제 버튼을 누르세요</div>` : ""}
         ${r.setComplete ? `<div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등</div>` : ""}`;
     }
 
@@ -1299,6 +1346,7 @@
           return `<span class="rms-chip ${s.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(s.text)}${s.correct ? " ✓" : " …"}</span>`;
         }).join("")}</div>
         ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b id="rmsAutoNext" data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
+        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10}) · 아래 ▶ 다음 문제 버튼을 누르세요</div>` : ""}
         ${r.setComplete ? `<div class="rms-setdone">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등</div>` : ""}`;
     }
 

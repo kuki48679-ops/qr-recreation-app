@@ -13,6 +13,8 @@
   let prevPhase = null;
   let prevGame = null;
   let lastConfigKey = "__none__";
+  let lastRoundSig = "";
+  let draftEditedSinceRound = false;
   let lastStageBoardSig = "";
   let lastRoundControlsHtml = "";
   let boardMessages = [];
@@ -211,7 +213,10 @@
     els.modeIndividual.addEventListener("click", function () { setMode("individual"); });
     els.modeTeam.addEventListener("click", function () { setMode("team"); });
 
-    els.btnStart.addEventListener("click", startSelected);
+    els.btnStart.addEventListener("click", function () {
+      if (requestNextQuestion()) return;   // 수동 모드(자동 OFF)에서는 ▶ 다음 문제로 덱을 이어서 출제
+      startSelected();
+    });
     els.btnDeselect.addEventListener("click", function () {
       rt.rpc("game:select", { game: null }).then(function (res) {
         if (!res.ok) toast(res.message || "해제하지 못했어요.", "err");
@@ -399,6 +404,20 @@
     state = st;
     serverOffset = st.serverTime - Date.now();
     prevPhase = prevPhase === null ? st.phase : prevPhase;
+
+    // OX/초성 문제가 다음으로 넘어가면(자동/수동) 로컬 설정 덱 위치도 실행 중인 문제와 맞춥니다.
+    const roundSig = (st.round && !st.round.preview && (st.activeGame === "ox" || st.activeGame === "chosung"))
+      ? st.activeGame + ":" + (st.round.startedAt || 0) : "";
+    if (roundSig !== lastRoundSig) { lastRoundSig = roundSig; draftEditedSinceRound = false; }
+    if (!draftEditedSinceRound && st.round && !st.round.preview) {
+      if (st.activeGame === "ox" && Q.oxSyncDraftToRound && Q.oxSyncDraftToRound(draft.ox, st.round)) {
+        saveDraft();
+        if (lastConfigKey === "ox") renderConfigPanel("ox");
+      } else if (st.activeGame === "chosung" && Q.chosungSyncDraftToRound && Q.chosungSyncDraftToRound(draft.chosung, st.round)) {
+        saveDraft();
+        if (lastConfigKey === "chosung") renderConfigPanel("chosung");
+      }
+    }
 
     document.title = st.title + " · 무대 전광판";
     if (document.activeElement !== els.brandInput) els.brandInput.value = st.title;
@@ -656,6 +675,8 @@
     else if (phase === "countdown") startText = "⏳ 카운트다운 중…";
     else if (phase === "playing") startText = "🔄 처음부터 다시 시작";
     else if (phase === "ended") startText = "🔄 한 판 더 시작!";
+    const qNext = quizNextInfo(state);
+    if (qNext) startText = `▶ 다음 문제 (${qNext.pos}/${qNext.total})`;
     els.btnStart.textContent = startText;
 
     // Dynamic round controls (stop / reveal)
@@ -686,7 +707,11 @@
       const parts = [];
       if (state.phase === "countdown") parts.push("⏳ <b>3초 카운트다운</b> 후 자동 시작됩니다.");
       else if (state.phase === "playing") parts.push("🟢 진행 중 — 결과 공개/종료 버튼으로 바로 마무리할 수 있어요.");
-      else if (state.phase === "ended") parts.push(state.activeGame === "lucky" ? "🏁 라운드 종료 — 결과와 당첨자를 확인하세요." : "🏁 라운드 종료 — 1~5등 결과를 확인하세요.");
+      else if (state.phase === "ended") {
+        const qn = quizNextInfo(state);
+        if (qn) parts.push(`🏁 정답 공개 완료 — ${(state.round && state.round.autoNextAt) ? "잠시 뒤 자동으로 다음 문제로 넘어가요" : "아래 <b>▶ 다음 문제</b> 버튼으로 이어서 출제하세요"} (${qn.pos}/${qn.total}).`);
+        else parts.push(state.activeGame === "lucky" ? "🏁 라운드 종료 — 결과와 당첨자를 확인하세요." : "🏁 라운드 종료 — 1~5등 결과를 확인하세요.");
+      }
       else parts.push("🎬 무대에 미리보기가 표시되고 있어요. 아래 <b>시작</b>을 누르면 3초 카운트다운 후 시작!");
       if (state.activeGame === "balloon") {
         const dur = (state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.balloon.duration;
@@ -821,8 +846,8 @@
     if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
     if (key === "ox") {
       Q.bindOxConfig("ox", draft.ox, {
-        onEdit: saveDraft,
-        onRerender: function () { saveDraft(); renderConfigPanel("ox"); },
+        onEdit: function () { draftEditedSinceRound = true; saveDraft(); renderProgressControls(); },
+        onRerender: function () { draftEditedSinceRound = true; saveDraft(); renderConfigPanel("ox"); },
       });
       const oxResetPts = document.getElementById("oxResetPointsBtn");
       if (oxResetPts) oxResetPts.addEventListener("click", function () {
@@ -840,8 +865,8 @@
     }
     if (key === "chosung") {
       Q.bindChosungConfig("cs", draft.chosung, {
-        onEdit: saveDraft,
-        onRerender: function () { saveDraft(); renderConfigPanel("chosung"); },
+        onEdit: function () { draftEditedSinceRound = true; saveDraft(); renderProgressControls(); },
+        onRerender: function () { draftEditedSinceRound = true; saveDraft(); renderConfigPanel("chosung"); },
       });
       const csAutoBtn = document.getElementById("chosungAutoNextBtn");
       if (csAutoBtn) csAutoBtn.addEventListener("click", function () {
@@ -857,6 +882,27 @@
       });
       updateChosungPointsControls();
     }
+  }
+
+  // OX/초성 덱이 정답 공개(ended) 상태이고 다음 문제가 남아 있으면 ▶ 다음 문제 정보를 돌려줍니다.
+  function quizNextInfo(st) {
+    st = st || state;
+    if (!st || !st.round || st.round.preview) return null;
+    if (draftEditedSinceRound) return null;   // 설정 패널에서 문제를 직접 고쳤으면 그 문제를 시작하도록 양보
+    const key = st.activeGame;
+    if (key !== "ox" && key !== "chosung") return null;
+    if (st.phase !== "ended" || st.round.key !== key || !st.round.deckTotal || !st.round.hasNext) return null;
+    return { key: key, pos: Number(st.round.nextPos) || (Number(st.round.deckPos) + 1), total: Number(st.round.deckTotal) };
+  }
+
+  function requestNextQuestion() {
+    const info = quizNextInfo();
+    if (!info) return false;
+    rt.rpc(info.key + ":next").then(function (res) {
+      if (!res.ok) toast(res.message || "다음 문제로 넘기지 못했어요.", res.setComplete ? "warn" : "err", 1800);
+      else ensureAudio();
+    }).catch(function (e) { toast(e.message, "err"); });
+    return true;
   }
 
   function startSelected() {
@@ -1080,6 +1126,7 @@
           <div class="reaction-sub">${revealed ? `정답은 ${correct}! 정답자 ${r.correctCount != null ? r.correctCount : Object.values(r.answers || {}).filter(function (a) { return a.correct; }).length}명` : `제출 ${r.answeredCount}명 · 정답을 기다리는 중…`}</div>
           ${revealed && r.explain ? `<div class="ox-explain-box"><span class="oeb-tag">💡 해설</span><span class="oeb-text">${escapeHtml(r.explain)}</span></div>` : ""}
           ${revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsOxAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+          ${revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10})</b> 버튼을 누르세요!</div>` : ""}
           ${r.setComplete ? `<div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 OX 최종 1~5등!</div>` : ""}
           <div class="ox-rank-board" id="gsOxRankBoard">
             <div class="orb-head"><span>🏆 OX 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${setMeta}</span></div>
@@ -1119,6 +1166,7 @@
             return `<span class="feed-chip ${sub.correct ? "ok" : ""}">${p ? escapeHtml(p.name) : "참가자"}: ${escapeHtml(sub.text)} ${sub.correct ? (r.revealed ? "✓ +" + gain + "P" : "✓") : "…"}</span>`;
           }).join("")}</div>
           ${r.revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsChosungAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+          ${r.revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 10})</b> 버튼을 누르세요!</div>` : ""}
           ${r.setComplete ? `<div class="gs-setdone-banner">🏁 ${r.deckTotal || 10}문제 세트 완료 · 🏆 초성 최종 1~5등!</div>` : ""}
           <div class="ox-rank-board" id="gsChosungRankBoard">
             <div class="orb-head"><span>🏆 초성 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${csSetMeta}</span></div>

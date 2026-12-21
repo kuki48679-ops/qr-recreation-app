@@ -343,10 +343,14 @@ class Hub:
                 result = self.on_ox_reset_points(client)
             elif typ == "ox:set_auto_next":
                 result = self.on_set_auto_next(client, msg, "ox")
+            elif typ == "ox:next":
+                result = self.on_next_question(client, msg, "ox")
             elif typ == "chosung:reset_points":
                 result = self.on_chosung_reset_points(client)
             elif typ == "chosung:set_auto_next":
                 result = self.on_set_auto_next(client, msg, "chosung")
+            elif typ == "chosung:next":
+                result = self.on_next_question(client, msg, "chosung")
             elif typ == "demo:set":
                 result = await self.on_demo(client, msg)
             elif typ == "host:sync":
@@ -711,6 +715,8 @@ class Hub:
                 "category": r.get("category", ""),
                 "level": r.get("level", ""),
                 "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "hasNext": bool(r.get("has_next")),
+                "nextPos": ((int(r.get("deck_pos") or 0) + 1) if r.get("has_next") else 0),
                 "duration": r.get("duration", 10),
                 "startedAt": r["started_at"], "endsAt": r["ends_at"],
                 "revealed": r["revealed"], "counts": counts, "answers": answers,
@@ -733,6 +739,8 @@ class Hub:
                 "category": r.get("category", ""),
                 "level": r.get("level", ""),
                 "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "hasNext": bool(r.get("has_next")),
+                "nextPos": ((int(r.get("deck_pos") or 0) + 1) if r.get("has_next") else 0),
                 "duration": r.get("duration", 15),
                 "startedAt": r["started_at"], "endsAt": r["ends_at"],
                 "revealed": r["revealed"],
@@ -1270,6 +1278,65 @@ class Hub:
                 "oxAutoNext": bool(self.ox_auto_next), "chosungAutoNext": bool(self.chosung_auto_next),
                 "message": (f"⏭️ {name} 자동 다음 문제 ON" if enabled else f"⏹ {name} 자동 다음 문제 OFF")}
 
+    def on_next_question(self, client: Client, msg: dict, game: str) -> dict:
+        """▶ 다음 문제 (수동 모드 / 즉시 넘김) — 현재 라운드 덱의 다음 문제를 바로 시작합니다."""
+        err = self.require_host(client)
+        if err:
+            return err
+        r = self.round
+        name = "OX" if game == "ox" else "초성"
+        if not r or r.get("key") != game or self.active_game != game:
+            return {"ok": False, "message": f"진행 중인 {name} 퀴즈가 없어요."}
+        if self.phase == "countdown":
+            return {"ok": False, "message": "카운트다운 중에는 다음 문제로 넘길 수 없어요."}
+        if self.phase != "ended" or not r.get("revealed"):
+            return {"ok": False, "message": "정답을 공개한 뒤 다음 문제로 넘길 수 있어요."}
+        deck = r.get("deck") or []
+        if not deck:
+            return {"ok": False, "message": "이 문제는 단일 문제라 다음 문제가 없어요."}
+        total = int(r.get("deck_total") or len(deck))
+        cur_idx = int(r.get("deck_pos") or 1) - 1
+        nxt_idx = cur_idx + 1
+        if nxt_idx >= len(deck):
+            # 마지막 문제 다음: 세트 완료 상태만 확정
+            self.cancel_timer("autonext")
+            r["auto_next_at"] = None
+            r["has_next"] = False
+            r["set_complete"] = True
+            self.queue_broadcast()
+            return {"ok": False, "setComplete": True,
+                    "message": f"🏁 {total}문제 세트 완료! 새 세트는 🔄 {name} 포인트 초기화 후 시작하세요."}
+        # 대기 중인 자동 넘김이 있으면 취소하고 즉시 다음 문제를 시작합니다.
+        self.cancel_timer("autonext")
+        r["auto_next_at"] = None
+        nxt = deck[nxt_idx]
+        if game == "ox":
+            cfg = {
+                "question": nxt.get("q", ""), "answer": nxt.get("answer", "O"),
+                "explain": nxt.get("explain", ""), "level": nxt.get("level", ""),
+                "category": r.get("category", ""),
+                "deckPos": nxt_idx + 1, "deckTotal": total,
+                "duration": r.get("duration", 10),
+                "deck": deck,
+            }
+        else:
+            ans = nxt.get("answer", "")
+            cfg = {
+                "answer": ans, "chosung": nxt.get("chosung", "") or to_chosung(ans),
+                "hint": nxt.get("hint", ""), "level": nxt.get("level", ""),
+                "category": r.get("category", ""),
+                "deckPos": nxt_idx + 1, "deckTotal": total,
+                "duration": r.get("duration", 15),
+                "deck": deck,
+            }
+        # 2번째 문제부터는 3초 카운트다운 없이 바로 시작 (자동 다음 문제와 동일)
+        res = self.start_game(game, cfg, skip_countdown=True)
+        if not res.get("ok"):
+            self.queue_broadcast()
+            return res
+        return {"ok": True, "deckPos": nxt_idx + 1, "deckTotal": total,
+                "message": f"▶ 다음 문제 ({nxt_idx + 1}/{total}) 시작!"}
+
     # ------------------------------------------------------------------ demo mode (virtual participants)
     async def on_demo(self, client: Client, msg: dict) -> dict:
         err = self.require_host(client)
@@ -1773,6 +1840,7 @@ class Hub:
                 "deck": clean_deck, "duration": duration,
                 "auto_next": bool(self.ox_auto_next) if len(clean_deck) > 1 else False,
                 "auto_next_at": None, "set_complete": False,
+                "has_next": bool(clean_deck and 1 <= deck_pos < len(clean_deck)),
                 "started_at": now, "ends_at": now + duration * 1000,
                 "revealed": False, "answers": {}, "active_ids": active_ids, "winners": [],
             }
@@ -1819,7 +1887,8 @@ class Hub:
                 "deck_pos": deck_pos, "deck_total": deck_total,
                 "deck": clean_deck, "duration": duration,
                 "auto_next": bool(self.chosung_auto_next) if len(clean_deck) > 1 else False,
-                "auto_next_at": None, "set_complete": False, "points_awarded": {},
+                "auto_next_at": None, "set_complete": False,
+                "has_next": bool(clean_deck and 1 <= deck_pos < len(clean_deck)), "points_awarded": {},
                 "started_at": now, "ends_at": now + duration * 1000,
                 "revealed": False, "correct_order": [], "submissions": {},
                 "active_ids": active_ids, "winners": [],
@@ -2115,16 +2184,18 @@ class Hub:
         if explain:
             summary = f"{summary} · 💡 {explain}"
 
-        # ⏭️ 자동 다음 문제: 덱에 다음 문제가 있으면 5초 뒤 자동으로 이어서 출제, 마지막 문제면 최종 1~5등 요약
+        # ⏭️ 다음 문제: 덱에 다음 문제가 남아 있으면 has_next=True.
+        # 자동 다음 문제 ON이면 5초 뒤 자동으로 이어서 출제하고,
+        # OFF(수동 모드)이면 호스트가 ▶ 다음 문제(ox:next)를 누를 때 이어서 출제합니다.
+        # 덱의 마지막 문제면 자동/수동 모두 세트 완료(set_complete)로 표시하고 최종 1~5등 요약을 붙입니다.
         deck = r.get("deck") or []
-        nxt = None
-        next_idx = -1
-        if r.get("auto_next") and deck:
-            cur_idx = int(r.get("deck_pos") or 1) - 1
-            if 0 <= cur_idx + 1 < len(deck):
-                nxt = deck[cur_idx + 1]
-                next_idx = cur_idx + 1
-        set_complete = bool(r.get("auto_next") and deck and nxt is None)
+        cur_idx = int(r.get("deck_pos") or 1) - 1
+        has_next = bool(deck and 0 <= cur_idx + 1 < len(deck))
+        nxt = deck[cur_idx + 1] if (has_next and r.get("auto_next")) else None
+        next_idx = (cur_idx + 1) if nxt is not None else -1
+        set_complete = bool(deck and not has_next)
+        r["has_next"] = has_next
+        r["set_complete"] = set_complete
         if set_complete:
             top5 = [row for row in self.ox_ranking()[:5] if row["points"] > 0]
             total_q = r.get("deck_total") or len(deck)
@@ -2137,8 +2208,6 @@ class Hub:
         if nxt is not None:
             r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
             self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=next_idx: self._ox_auto_advance(rr, nn, ii))
-        elif set_complete:
-            r["set_complete"] = True
         asyncio.create_task(self.emit_sfx("win" if correct else "buzz"))
 
     # ================================================================== GAME: CHOSUNG
@@ -2198,16 +2267,15 @@ class Hub:
         if r.get("hint"):
             summary += f" · 💡 {r['hint']}"
 
-        # ⏭️ 자동 다음 문제 (OX 와 동일)
+        # ⏭️ 다음 문제 (OX 와 동일): 자동 ON이면 5초 뒤 자동 출제, OFF(수동)이면 chosung:next 로 이어서 출제
         deck = r.get("deck") or []
-        nxt = None
-        next_idx = -1
-        if r.get("auto_next") and deck:
-            cur_idx = int(r.get("deck_pos") or 1) - 1
-            if 0 <= cur_idx + 1 < len(deck):
-                nxt = deck[cur_idx + 1]
-                next_idx = cur_idx + 1
-        set_complete = bool(r.get("auto_next") and deck and nxt is None)
+        cur_idx = int(r.get("deck_pos") or 1) - 1
+        has_next = bool(deck and 0 <= cur_idx + 1 < len(deck))
+        nxt = deck[cur_idx + 1] if (has_next and r.get("auto_next")) else None
+        next_idx = (cur_idx + 1) if nxt is not None else -1
+        set_complete = bool(deck and not has_next)
+        r["has_next"] = has_next
+        r["set_complete"] = set_complete
         if set_complete:
             top5 = [row for row in self.chosung_ranking()[:5] if row["points"] > 0]
             total_q = r.get("deck_total") or len(deck)
@@ -2220,8 +2288,6 @@ class Hub:
         if nxt is not None:
             r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
             self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=next_idx: self._chosung_auto_advance(rr, nn, ii))
-        elif set_complete:
-            r["set_complete"] = True
         asyncio.create_task(self.emit_sfx("win" if ordered_correct else "buzz"))
 
     # ================================================================== GAME: LUCKY

@@ -863,22 +863,70 @@ async def run_tests():
                     "cancelled auto-next should not start next question")
         print("   OK: game:control cancel_auto cancels pending auto-next")
 
-        # 자동 다음 문제 토글 OFF → 새 라운드 autoNext False, 다시 ON
+        # 자동 다음 문제 토글 OFF (수동 모드) → 자동으로 넘어가지 않고, ▶ 다음 문제(ox:next)로 2/3 → 3/3 → 세트 완료
         r = await remote.rpc("ox:set_auto_next", enabled=False)
         assert_true(r["ok"] and r.get("oxAutoNext") is False, f"ox:set_auto_next OFF failed: {r}")
         await host.wait_state(lambda s: s.get("oxAutoNext") is False, timeout=2, label="oxAutoNext OFF broadcast")
-        r = await remote.rpc("game:start", game="ox", config={**base_cfg, "deckTotal": 2, "deck": deck3[:2]})
+        r = await remote.rpc("game:start", game="ox", config={**base_cfg, "deckTotal": 3, "deck": deck3})
         assert_true(r["ok"], r)
-        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="ox autonext-off playing")
-        assert_true(hst["round"]["autoNext"] is False, "autoNext should be False when toggle is OFF")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="ox manual r1 playing")
+        rd = hst["round"]
+        assert_true(rd["autoNext"] is False and rd["hasNext"] is True and rd["nextPos"] == 2 and rd["setComplete"] is False,
+                    f"manual OX r1 meta wrong: autoNext={rd.get('autoNext')} hasNext={rd.get('hasNext')} nextPos={rd.get('nextPos')} setComplete={rd.get('setComplete')}")
+        # 진행 중(정답 공개 전)에는 다음 문제로 넘길 수 없음
+        r = await remote.rpc("ox:next")
+        assert_true(not r["ok"] and "정답" in r.get("message", ""), f"ox:next during playing should be rejected: {r}")
         await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
         await remote.rpc("game:control", action="finish")
-        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="ox autonext-off ended")
-        assert_true(not hst["round"].get("autoNextAt"), "autoNext OFF should not schedule next question")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="ox manual r1 ended")
+        rd = hst["round"]
+        assert_true(not rd.get("autoNextAt"), "autoNext OFF should not schedule an auto-next timer")
+        assert_true(rd.get("hasNext") is True and rd.get("nextPos") == 2 and rd.get("setComplete") is False,
+                    f"manual OX r1 ended meta wrong: hasNext={rd.get('hasNext')} nextPos={rd.get('nextPos')} setComplete={rd.get('setComplete')}")
+        await asyncio.sleep(5.6)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox", timeout=1, label="ox manual still ended after wait")
+        assert_true(hst["phase"] == "ended" and hst["round"].get("deckPos") == 1, "manual OX must NOT auto-advance")
+        # ▶ 다음 문제 (ox:next) on /remote → 2/3 문제가 3초 카운트다운 없이 바로 시작
+        mark = len(host.history)
+        r = await remote.rpc("ox:next")
+        assert_true(r["ok"] and r.get("deckPos") == 2 and r.get("deckTotal") == 3, f"ox:next failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=3, label="ox manual r2 playing after next")
+        rd = hst["round"]
+        cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "ox" and e["phase"] == "countdown" and e.get("deckPos") == 2]
+        assert_true(not cd_entries, f"manual next 2nd question must skip countdown: {cd_entries}")
+        assert_true(rd["question"] == deck3[1]["q"] and rd["answer"] == "X" and rd["level"] == "중" and rd["autoNext"] is False and rd["hasNext"] is True and rd["nextPos"] == 3,
+                    f"manual next r2 wrong: {rd.get('question')} / {rd.get('answer')} / {rd.get('level')} autoNext={rd.get('autoNext')}")
+        await aud.rpc("game:action", action={"type": "choice", "choice": "X"})
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=3, label="ox manual r2 ended")
+        assert_true(hst["round"]["hasNext"] is True and hst["round"]["nextPos"] == 3 and not hst["round"].get("autoNextAt"),
+                    f"manual OX r2 ended meta wrong: {hst['round'].get('hasNext')} {hst['round'].get('nextPos')} {hst['round'].get('autoNextAt')}")
+        # /host 쪽에서도 같은 ▶ 다음 문제 (ox:next) → 3/3 마지막 문제
+        mark = len(host.history)
+        r = await host.rpc("ox:next")
+        assert_true(r["ok"] and r.get("deckPos") == 3 and r.get("deckTotal") == 3, f"host ox:next failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, timeout=3, label="ox manual r3 playing after host next")
+        rd = hst["round"]
+        cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "ox" and e["phase"] == "countdown" and e.get("deckPos") == 3]
+        assert_true(not cd_entries, f"host manual next 3rd question must skip countdown: {cd_entries}")
+        assert_true(rd["question"] == deck3[2]["q"] and rd["answer"] == "O" and rd["level"] == "상" and rd["hasNext"] is False and rd["setComplete"] is False,
+                    f"manual next r3 wrong: {rd.get('question')} / {rd.get('level')} hasNext={rd.get('hasNext')}")
+        await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 3, timeout=3, label="ox manual r3 ended")
+        rd = hst["round"]
+        assert_true(rd.get("setComplete") is True and rd.get("hasNext") is False and not rd.get("autoNextAt"),
+                    f"manual last question should setComplete: setComplete={rd.get('setComplete')} hasNext={rd.get('hasNext')} autoNextAt={rd.get('autoNextAt')}")
+        assert_true("세트 완료" in rd["summary"] and "OX 최종 1~5등" in rd["summary"], f"manual set-complete summary missing: {rd['summary']}")
+        r = await remote.rpc("ox:next")
+        assert_true(not r["ok"] and r.get("setComplete") is True, f"ox:next on last question should report setComplete: {r}")
+        await asyncio.sleep(0.5)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox", timeout=1, label="ox manual complete stays ended")
+        assert_true(hst["phase"] == "ended" and hst["round"].get("deckPos") == 3, "last manual question must stay ended")
+        print("   OK: 수동 모드(자동 OFF) — 자동 넘김 없음 → /remote ox:next(2/3) → /host ox:next(3/3, 카운트다운 생략) → 세트 완료 요약")
         r = await remote.rpc("ox:set_auto_next", enabled=True)
         assert_true(r["ok"] and r.get("oxAutoNext") is True, f"ox:set_auto_next ON failed: {r}")
         await host.wait_state(lambda s: s.get("oxAutoNext") is True, timeout=2, label="oxAutoNext ON broadcast")
-        print("   OK: ox:set_auto_next OFF/ON toggle verified")
 
         # 10초 타이머 종료(타임아웃) 시 자동으로 정답·해설 공개 (+ 커스텀 duration 클램프)
         r = await remote.rpc("game:start", game="ox", config={"question": "OX 타임아웃 테스트: 정답은 O", "answer": "O", "explain": "타임아웃 해설", "duration": 3})
@@ -967,6 +1015,39 @@ async def run_tests():
             r = await remote.rpc("chosung:set_auto_next", enabled=False)
             assert_true(r["ok"] and r.get("chosungAutoNext") is False and r.get("oxAutoNext") is True, f"chosung:set_auto_next OFF failed: {r}")
             await host.wait_state(lambda s: s.get("chosungAutoNext") is False and s.get("oxAutoNext") is True, timeout=2, label="chosungAutoNext OFF")
+            # 수동 모드(자동 OFF): chosung:next 로도 2/2 문제를 이어서 출제하고 마지막 문제는 세트 완료
+            r = await remote.rpc("game:start", game="chosung", config=cs_cfg)
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="cs manual r1 playing")
+            rd = hst["round"]
+            assert_true(rd["autoNext"] is False and rd["hasNext"] is True and rd["nextPos"] == 2 and rd["setComplete"] is False,
+                        f"manual chosung r1 meta wrong: autoNext={rd.get('autoNext')} hasNext={rd.get('hasNext')} nextPos={rd.get('nextPos')}")
+            r = await aud.rpc("game:action", action={"type": "submit", "text": "사자"})
+            assert_true(r["ok"], r)
+            await remote.rpc("game:control", action="finish")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=4, label="cs manual r1 ended")
+            rd = hst["round"]
+            assert_true(not rd.get("autoNextAt") and rd.get("hasNext") is True and rd.get("nextPos") == 2,
+                        f"manual chosung r1 ended meta wrong: {rd.get('autoNextAt')} {rd.get('hasNext')} {rd.get('nextPos')}")
+            await asyncio.sleep(1.2)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung", timeout=1, label="cs manual still ended")
+            assert_true(hst["phase"] == "ended" and hst["round"].get("deckPos") == 1, "manual chosung must NOT auto-advance")
+            mark = len(host.history)
+            r = await host.rpc("chosung:next")
+            assert_true(r["ok"] and r.get("deckPos") == 2 and r.get("deckTotal") == 2, f"chosung:next failed: {r}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=3, label="cs manual r2 playing after next")
+            rd = hst["round"]
+            cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "chosung" and e["phase"] == "countdown" and e.get("deckPos") == 2]
+            assert_true(not cd_entries, f"manual chosung next must skip countdown: {cd_entries}")
+            assert_true(rd["answer"] == "호랑이" and rd["chosung"] == "ㅎㄹㅇ" and rd["level"] == "중" and rd["autoNext"] is False and rd["hasNext"] is False,
+                        f"manual chosung r2 wrong: {rd.get('answer')} {rd.get('chosung')} {rd.get('level')} autoNext={rd.get('autoNext')} hasNext={rd.get('hasNext')}")
+            await remote.rpc("game:control", action="finish")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=3, label="cs manual r2 ended")
+            rd = hst["round"]
+            assert_true(rd.get("setComplete") is True and rd.get("hasNext") is False and not rd.get("autoNextAt"),
+                        f"manual chosung last question should setComplete: {rd.get('setComplete')} {rd.get('hasNext')}")
+            assert_true("세트 완료" in rd["summary"] and "초성 최종 1~5등" in rd["summary"], f"manual chosung set-complete summary missing: {rd['summary']}")
+            print("   OK: 초성 수동 모드(자동 OFF) — 자동 넘김 없음 → /host chosung:next(2/2, 카운트다운 생략) → 세트 완료 요약")
             r = await remote.rpc("chosung:set_auto_next", enabled=True)
             assert_true(r["ok"] and r.get("chosungAutoNext") is True, f"chosung:set_auto_next ON failed: {r}")
             # chosung:reset_points 초기화
