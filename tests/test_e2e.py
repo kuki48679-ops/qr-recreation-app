@@ -281,15 +281,29 @@ async def run_tests():
         # OX
         await remote.rpc("game:select", game="ox")
         await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "idle", label="ox idle")
-        r = await remote.rpc("game:start", game="ox", config={"question": "대한민국의 수도는 서울이다.", "answer": "O"})
+        ox_cfg = {
+            "question": "대한민국의 수도는 서울이다.", "answer": "O",
+            "explain": "서울은 대한민국의 수도예요.",
+            "category": "🧠 생활·상식", "deckPos": 3, "deckTotal": 10,
+        }
+        r = await remote.rpc("game:start", game="ox", config=ox_cfg)
         assert_true(r["ok"], r)
-        await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing", timeout=5, label="ox playing")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing", timeout=5, label="ox playing")
+        hr = hst["round"]
+        assert_true(hr.get("explain") == ox_cfg["explain"] and hr.get("category") == ox_cfg["category"]
+                    and hr.get("deckPos") == 3 and hr.get("deckTotal") == 10, f"ox deck/explain meta missing on host snapshot: {hr}")
+        await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, label="ox public playing")
+        assert_true(aud.st["round"].get("answer") is None and aud.st["round"].get("explain") is None,
+                    f"public OX state leaked answer/explain before reveal: {aud.st['round']}")
         r = await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
         assert_true(r["ok"] and r["choice"] == "O", r)
         await host.wait_state(lambda s: s["round"].get("answers", {}).get(client_id, {}).get("choice") == "O", label="ox answer")
         await remote.rpc("game:control", action="finish")  # reveal
         hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["activeGame"] == "ox", label="ox ended")
         assert_true(hst["round"]["revealed"] and hst["round"]["answer"] == "O", "ox not revealed")
+        assert_true(hst["round"].get("explain") == ox_cfg["explain"] and ox_cfg["explain"] in hst["round"].get("summary", ""),
+                    f"ox explain missing after reveal: {hst['round'].get('summary')}")
+        assert_true(aud.st["round"].get("explain") == ox_cfg["explain"], "public OX state should expose explain after reveal")
         oxw = hst["round"]["winners"]
         assert_true(len(oxw) == 1 and oxw[0]["clientId"] == client_id and oxw[0].get("choice") == "O" and "points" not in oxw[0], f"ox winner wrong: {oxw}")
 

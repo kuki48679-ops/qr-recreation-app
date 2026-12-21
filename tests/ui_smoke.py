@@ -8,6 +8,7 @@ OX/clicker/decibel audience controllers, score-free round results, and remote �
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -113,8 +114,9 @@ def main():
             aud.fill("#nicknameInput", "UI테스터")
             aud.click("#btnJoin")
             aud.wait_for_selector("#audMain", state="visible", timeout=5000)
-            aud.wait_for_function("document.querySelector('#audMyLottoBar').textContent.includes('내 추첨 번호')", timeout=3000)
-            assert "로또 볼" in aud.locator("#audMyLottoBar").inner_text()
+            aud.wait_for_function("document.querySelector('#audMyLottoBar').textContent.includes('내 로또 공')", timeout=3000)
+            my_lotto_bar = aud.locator("#audMyLottoBar").inner_text()
+            assert "UI테스터" in my_lotto_bar and my_lotto_bar.count("UI테스터") >= 2, f"own lotto bar should show entry name: {my_lotto_bar}"
             assert aud.locator("#chatDock:not(.hidden)").count() == 1
             assert aud.locator("#ascScore").count() == 0, "audience cumulative score display should be removed"
             assert "내 점수" not in aud.locator(".aud-status-card").inner_text(), "audience 내 점수 label still shown"
@@ -230,7 +232,16 @@ def main():
             host.wait_for_function("document.querySelectorAll('.lotto-slot.revealed').length === 3", timeout=9000)
             host.wait_for_selector(".game-stage.gs-ended", timeout=7000)
             assert host.locator(".lotto-slot.revealed .lotto-ball").count() == 3
-            assert "+200" not in host.locator(".lotto-tray").inner_text(), "lucky tray should not show +200점"
+            assert host.locator("#lottoDrumCanvas").get_attribute("width") == "900" and host.locator("#lottoDrumCanvas").get_attribute("height") == "800", "big lucky drum canvas missing"
+            name_balls = host.locator(".lotto-slot.revealed .lotto-ball.name")
+            assert name_balls.count() == 3, "lucky winner balls should show entry names"
+            for _i in range(3):
+                bt = name_balls.nth(_i).inner_text().strip()
+                assert bt and not bt.startswith("#"), f"lucky ball should show entry name, not #number: {bt}"
+            tray_text = host.locator(".lotto-tray").inner_text()
+            assert "+200" not in tray_text and "로또 당첨 번호 #" not in tray_text and "#1, #2" not in tray_text, f"lucky tray still shows lucky-number copy: {tray_text}"
+            remote.wait_for_function("document.querySelectorAll('.rl-lotto-item .lotto-ball.name').length === 3", timeout=4000)
+            assert remote.locator(".rl-lotto-item .lotto-ball.name").count() == 3, "remote lucky winners should show entry-name balls"
             aud.wait_for_selector("#controller .winners-mobile-list, #controller .lotto-celebrate", timeout=3000)
             assert "+200" not in aud.locator("#controller").inner_text(), "audience lucky result should not show +200점"
             assert "🏆" in aud.locator("#controller").inner_text() or "당첨" in aud.locator("#controller").inner_text()
@@ -296,11 +307,46 @@ def main():
             print("OK clicker ended: own rank card (", clicker_rank_text.replace("\n", " / "), ")")
             print("OK 터치터치: audience taps reach host stage, remote result shows clicks + 🏆 당첨 (no points), remote stop")
 
-            # 8. OX quiz input + answer + reveal from remote
+            # 8. OX quiz: categorized 10-question bank on host & remote + custom edit + reveal + explanation
             remote.click('.remote-game-btn[data-game="ox"]')
-            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('문제')", timeout=3000)
-            remote.fill("#rmOxQuestion", "UI 테스트: 대한민국의 수도는 서울이다.")
-            remote.click('#rmOxAnsSeg button[data-ans="O"]')
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('OX 문제 카테고리')", timeout=3000)
+            assert host.locator("#oxCatRow .ox-cat-pill").count() == 6, "host OX should list 6 categories"
+            # host: category click loads a 10-question deck, auto-fills question/answer/explain + next/pills/shuffle
+            host.click('#oxCatRow .ox-cat-pill[data-ox-cat="family"]')
+            host.wait_for_selector("#oxDeckPills .ox-q-pill", timeout=2500)
+            assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, "host OX deck should have 10 questions"
+            assert "1/10" in host.locator(".ox-deck-info").inner_text()
+            assert (host.locator("#oxQuestion").input_value() or "").strip() and (host.locator("#oxExplain").input_value() or "").strip()
+            host.click("#oxNextBtn")
+            host.wait_for_function("document.querySelector('#oxDeckPills .ox-q-pill.active')?.textContent === '2'", timeout=2500)
+            assert "2/10" in host.locator(".ox-deck-info").inner_text() and "▶ 다음 문제 (3/10)" in host.locator("#oxNextBtn").inner_text()
+            host.click('#oxDeckPills .ox-q-pill[data-ox-qi="4"]')
+            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('5/10')", timeout=2500)
+            host.click("#oxDeckShuffle")
+            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('1/10')", timeout=2500)
+            print("OK OX host: 6 category pills, 10-question deck, next button, 1~10 pills, shuffle")
+
+            assert remote.locator("#rmOxCatRow .ox-cat-pill").count() == 6, "remote OX should list 6 categories"
+            remote.click('#rmOxCatRow .ox-cat-pill[data-ox-cat="nonsense"]')
+            remote.wait_for_selector("#rmOxDeckPills .ox-q-pill", timeout=2500)
+            assert remote.locator("#rmOxDeckPills .ox-q-pill").count() == 10, "remote OX deck should have 10 questions"
+            assert "넌센스" in remote.locator("#rmOxCatRow .ox-cat-pill.active").inner_text()
+            q1 = remote.locator("#rmOxQuestion").input_value()
+            ex1 = remote.locator("#rmOxExplain").input_value()
+            assert q1.strip() and ex1.strip(), "selecting a category should auto-fill question + answer + explanation"
+            assert "▶ 다음 문제 (2/10)" in remote.locator("#rmOxNextBtn").inner_text(), remote.locator("#rmOxNextBtn").inner_text()
+            remote.click("#rmOxNextBtn")
+            remote.wait_for_function("document.querySelector('#rmOxDeckPills .ox-q-pill.active')?.textContent === '2'", timeout=2500)
+            q2 = remote.locator("#rmOxQuestion").input_value()
+            assert q2 != q1 and "▶ 다음 문제 (3/10)" in remote.locator("#rmOxNextBtn").inner_text(), "다음 문제 button should advance to the next question"
+            remote.click('#rmOxDeckPills .ox-q-pill[data-ox-qi="7"]')
+            remote.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('8/10')", timeout=2500)
+            deck_q = remote.locator("#rmOxQuestion").input_value().strip()
+            deck_ex = remote.locator("#rmOxExplain").input_value().strip()
+            deck_ans = remote.locator("#rmOxAnsSeg button.active").get_attribute("data-ans")
+            assert deck_ans in ("O", "X"), "deck question should auto-fill the answer"
+            print("OK OX remote: category deck, next question, 1~10 pills — using deck question 8/10 (answer", deck_ans + ")")
+
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
             aud.wait_for_selector("#btnOxO", timeout=7000)
@@ -309,21 +355,53 @@ def main():
             assert ox_layout["chat"] == "none" and ox_layout["sw"] <= ox_layout["iw"] and ox_layout["oxH"] >= 200, f"OX game mode layout wrong: {ox_layout}"
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
-            aud.locator("#btnOxO").tap()
-            aud.wait_for_selector("#btnOxO.selected", timeout=3000)
-            assert aud.locator("#btnOxO").is_disabled()
+            host.wait_for_function("document.querySelector('.ox-cat-badge')?.textContent.includes('넌센스')", timeout=4000)
+            assert "8/10" in host.locator(".ox-deck-badge").inner_text(), host.locator(".ox-deck-badge").inner_text()
+            assert deck_q in host.locator(".ox-question").inner_text()
+            assert host.locator(".ox-explain-box").count() == 0, "explanation should only appear after reveal on host"
+            remote.wait_for_function("document.querySelector('.rl-ox-cat')?.textContent.includes('넌센스')", timeout=4000)
+            remote.wait_for_function("(document.querySelector('.rl-ox-q')?.textContent || '').length > 3", timeout=4000)
+            assert remote.locator(".rl-ox-explain").count() == 0, "explanation should only appear after reveal on remote"
+            aud.locate = None
+            aud_btn = aud.locator("#btnOxX" if deck_ans == "X" else "#btnOxO")
+            aud_btn.tap()
+            aud.wait_for_selector("#btnOx%s.selected" % deck_ans, timeout=3000)
+            assert aud_btn.is_disabled()
             assert "완료" in aud.locator("#audOxMsg").inner_text()
             aud.screenshot(path=str(SHOTS / "audience-ox.png"))
             remote.click("#rmRevealBtn")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             assert "정답을 공개" in remote.locator("#rmRevealBtn").inner_text() or remote.locator("#rmRevealBtn").is_disabled()
+            host.wait_for_selector(".ox-explain-box", timeout=3000)
+            assert deck_ex in host.locator(".ox-explain-box").inner_text(), f"host explanation missing: {host.locator('.ox-explain-box').inner_text()}"
+            remote.wait_for_function("(document.querySelector('.rl-ox-explain')?.textContent || '').includes(" + json.dumps(deck_ex) + ")", timeout=4000)
+            assert "정답은" in remote.locator(".rl-ox-ans").inner_text()
             ox_res = remote.locator("#rmRoundResults").inner_text()
             assert "🏆 당첨" in ox_res and "+" not in ox_res, f"remote OX round result wrong: {ox_res}"
             aud.wait_for_selector("#audMyRank", timeout=3000)
             ox_rank_text = aud.locator("#audMyRank").inner_text()
-            assert "내 등수" in ox_rank_text and "정답" in ox_rank_text and "O" in ox_rank_text, f"OX own rank card wrong: {ox_rank_text}"
+            assert "내 등수" in ox_rank_text and "정답" in ox_rank_text and deck_ans in ox_rank_text, f"OX own rank card wrong: {ox_rank_text}"
             assert not aud.evaluate("document.body.classList.contains('aud-game-mode')"), "aud-game-mode should be off after OX ended"
-            print("OK OX: remote question/answer inputs → audience 선택 → remote reveal (🏆 당첨, no points), own rank card shown")
+            print("OK OX deck round: category/deck badge, audience 선택 → reveal → explanation on host & remote, own rank card")
+
+            # manual custom question editing still supported (no deck badge)
+            remote.fill("#rmOxQuestion", "UI 테스트: 대한민국의 수도는 서울이다.")
+            remote.click('#rmOxAnsSeg button[data-ans="O"]')
+            remote.fill("#rmOxExplain", "서울은 대한민국의 수도예요.")
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            aud.wait_for_selector("#btnOxO", timeout=7000)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
+            aud.locator("#btnOxO").tap()
+            aud.wait_for_selector("#btnOxO.selected", timeout=3000)
+            remote.click("#rmRevealBtn")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            assert "대한민국의 수도는 서울이다" in host.locator(".ox-question").inner_text()
+            assert "서울은 대한민국의 수도예요." in host.locator(".ox-explain-box").inner_text()
+            assert host.locator(".ox-cat-badge").count() == 0, "custom OX question should not show a deck category badge"
+            remote.wait_for_function("(document.querySelector('.rl-ox-explain')?.textContent || '').includes('서울은 대한민국의 수도예요.')", timeout=4000)
+            print("OK OX: manual custom question/answer/explanation editing still works")
 
             # 9. Decibel presets + fallback tap → Top 5 host
             remote.click('.remote-game-btn[data-game="decibel"]')

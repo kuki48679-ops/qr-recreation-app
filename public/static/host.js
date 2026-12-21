@@ -32,7 +32,7 @@
   const DRAFT_KEY = "qrrec_host_draft_v1";
   let draft = {
     clicker: { duration: 10 },
-    ox: { question: "", answer: "O" },
+    ox: { question: "", answer: "O", explain: "", category: "", deck: [], deckIndex: 0 },
     chosung: { chosung: "", hint: "", answer: "" },
     balloon: { duration: 30 },
     decibel: { duration: 15 },
@@ -666,14 +666,7 @@
       html += durationControlHtml("clickerDur", [10, 30], draft.clicker.duration, 5, 180, "터치터치 시간");
       html += `<div class="config-note">가장 많이 누른 <b>상위 ${state ? state.config.winnerCount : 1}명</b>이 당첨! <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
     } else if (key === "ox") {
-      html += `<label class="field-label" for="oxQuestion">문제</label>
-        <textarea id="oxQuestion" maxlength="200" placeholder="예: 대한민국의 수도는 서울이다.">${escapeHtml(draft.ox.question)}</textarea>
-        <label class="field-label">정답</label>
-        <div class="seg" id="oxAnswerSeg" style="width:100%">
-          <button type="button" data-ans="O" class="${draft.ox.answer === "O" ? "active" : ""}" style="flex:1">⭕ O</button>
-          <button type="button" data-ans="X" class="${draft.ox.answer === "X" ? "active" : ""}" style="flex:1">❌ X</button>
-        </div>
-        <div class="config-note">정답 공개 시 <b>가장 빠르게 정답을 고른 참가자</b>가 당첨! (당첨 인원만큼 선착순)</div>`;
+      html += Q.oxConfigHtml("ox", draft.ox);
     } else if (key === "chosung") {
       html += `<label class="field-label" for="chosungChars">초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
         <input type="text" id="chosungChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
@@ -707,15 +700,9 @@
     if (key === "balloon") bindDurationControl("balloonDur", draft.balloon, 5, 180);
     if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
     if (key === "ox") {
-      const q = document.getElementById("oxQuestion");
-      q.addEventListener("input", function () { draft.ox.question = q.value.slice(0, 200); saveDraft(); });
-      const seg = document.getElementById("oxAnswerSeg");
-      seg.querySelectorAll("button").forEach(function (b) {
-        b.addEventListener("click", function () {
-          draft.ox.answer = b.dataset.ans;
-          seg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("active", x === b); });
-          saveDraft();
-        });
+      Q.bindOxConfig("ox", draft.ox, {
+        onEdit: saveDraft,
+        onRerender: function () { saveDraft(); renderConfigPanel("ox"); },
       });
     }
     if (key === "chosung") {
@@ -740,7 +727,7 @@
     if (key === "clicker") cfg = { duration: draft.clicker.duration };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
-    else if (key === "ox") cfg = { question: draft.ox.question, answer: draft.ox.answer };
+    else if (key === "ox") cfg = Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
     else if (key === "chosung") cfg = { chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer };
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
       if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");
@@ -913,7 +900,9 @@
       timerHtml = defaultTimer();
       const revealed = r.revealed;
       const correct = r.answer;
+      const oxMeta = (r.category || r.deckPos) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : "";
       bodyHtml = `<div class="gs-center">
+          ${oxMeta}
           <p class="ox-question">${escapeHtml(r.question)}</p>
           <div class="ox-grid">
             ${["O", "X"].map(function (ch) {
@@ -927,6 +916,7 @@
             }).join("")}
           </div>
           <div class="reaction-sub">${revealed ? `정답은 ${correct}! 정답자 ${r.correctCount != null ? r.correctCount : Object.values(r.answers || {}).filter(function (a) { return a.correct; }).length}명` : `제출 ${r.answeredCount}명 · 정답을 기다리는 중…`}</div>
+          ${revealed && r.explain ? `<div class="ox-explain-box"><span class="oeb-tag">💡 해설</span><span class="oeb-text">${escapeHtml(r.explain)}</span></div>` : ""}
         </div>`;
     }
 
@@ -955,7 +945,7 @@
         : `<span class="gs-timer" style="color:var(--pink-2)">🎱 ${revealed.length}/${totalW} 추첨</span>`;
       bodyHtml = `<div class="lotto-stage">
           <div class="lotto-machine">
-            <div class="lotto-drum-frame"><canvas id="lottoDrumCanvas" width="720" height="660"></canvas></div>
+            <div class="lotto-drum-frame"><canvas id="lottoDrumCanvas" width="900" height="800"></canvas></div>
             <div class="lotto-title-chip">🎱 로또 추첨기 가동 중! <b>${cands.length}명</b> 참가</div>
             <div class="lotto-drum-caption">${ended ? "추첨 완료! 당첨 공을 확인하세요 🎉" : (revealed.length < totalW ? "공이 섞이는 중… 두구두구! <b>다음 당첨 공</b>을 기다려 주세요" : "당첨 공이 모두 나왔어요! 🎉")}</div>
           </div>
@@ -968,10 +958,10 @@
                   const num = w.drawNumber != null ? w.drawNumber : "?";
                   return `<div class="lotto-slot revealed">
                     <span class="ls-place">${i + 1}</span>
-                    ${Q.lottoBallHtml(num, "", "#" + num)}
+                    ${Q.lottoNameBallHtml(num, w.name, "winner", "clamp(88px, 8.6vw, 128px)")}
                     <div class="ls-info">
                       <div class="ls-name">${escapeHtml(w.name)}</div>
-                      <div class="ls-sub">${st.mode === "team" ? teamName(w.team) + " · " : ""}로또 당첨 번호 #${num}${ended ? " · 추첨 완료" : " · 방금 배출!"}</div>
+                      <div class="ls-sub">${st.mode === "team" ? teamName(w.team) + " · " : ""}럭키 드로우 당첨${ended ? " · 추첨 완료" : " · 방금 배출!"}</div>
                     </div>
                   </div>`;
                 }
@@ -985,7 +975,7 @@
                 </div>`;
               }).join("")}
             </div>
-            <div class="small muted" style="text-align:center">참가자마다 입장 순서대로 <b>#1, #2, #3…</b> 로또 번호가 자동 배정됩니다.</div>
+            <div class="small muted" style="text-align:center">추첨기 안에는 참가자의 <b>입장명</b>이 적힌 로또 공이 들어가요. 당첨 공이 나오면 바로 당첨!</div>
           </div>
         </div>`;
       setTimeout(function () { if (state && state.activeGame === "lucky") mountLottoDrum(state, r); }, 0);
@@ -1335,37 +1325,94 @@
     // Add a few background balls so the drum feels full even with a small group
     let extra = 1;
     const used = new Set(balls.map(function (b) { return Number(b.drawNumber); }));
-    while (balls.length < 12 && extra < 80) {
+    while (balls.length < 10 && extra < 80) {
       if (!used.has(extra)) { balls.push({ drawNumber: extra, decoy: true }); used.add(extra); }
       extra += 1;
     }
     const startedAt = r.startedAt;
     const ended = st.phase === "ended";
     const W = canvas.width, H = canvas.height;
-    const cx = W * 0.42, cy = H * 0.47, R = W * 0.305;
-    const trayHint = (r.winners || []).length;
-    function drawBall(x, y, rad, num, pop) {
+    const cx = W * 0.47, cy = H * 0.465;
+    const R = Math.min(W * 0.42, H * 0.42);
+    const n = balls.length;
+    // Stage-projector sized balls: shrink a little as the drum gets busier.
+    const ballRad = clamp(R * (0.225 - n * 0.003), R * 0.14, R * 0.198);
+    const maxD = Math.max(12, R - ballRad - 8);
+    const NAME_FONT = "'Pretendard', 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif";
+
+    function setFont(px) { ctx.font = "900 " + px.toFixed(1) + "px " + NAME_FONT; }
+
+    // Auto-fit the participant's entry name inside the circular ball (1 or 2 lines).
+    function fitName(name) {
+      const chars = Array.from(String(name == null ? "" : name).trim() || "★");
+      const text = chars.join("");
+      const maxW = ballRad * 1.46;
+      let fs = ballRad * 0.78;
+      setFont(fs);
+      if (ctx.measureText(text).width <= maxW) return { fs: fs, lines: [text] };
+      fs = ballRad * 0.62;
+      setFont(fs);
+      while (fs > ballRad * 0.4 && ctx.measureText(text).width > maxW) {
+        fs -= ballRad * 0.03; setFont(fs);
+      }
+      if (ctx.measureText(text).width <= maxW) return { fs: fs, lines: [text] };
+      // Long nickname: wrap onto 2 lines and fit those inside the ball.
+      const mid = Math.ceil(chars.length / 2);
+      const lines = [chars.slice(0, mid).join(""), chars.slice(mid).join("")];
+      const lineMaxW = ballRad * 1.34;
+      fs = ballRad * 0.56;
+      setFont(fs);
+      function widest() { return Math.max(ctx.measureText(lines[0]).width, ctx.measureText(lines[1] || "").width); }
+      while (fs > ballRad * 0.18 && widest() > lineMaxW) {
+        fs -= ballRad * 0.025; setFont(fs);
+      }
+      return { fs: fs, lines: lines.filter(function (s) { return s.length; }) };
+    }
+
+    // Pre-fit every ball's label once instead of measuring each frame.
+    const fits = balls.map(function (b) { return b.decoy ? fitName("★") : fitName(b.name); });
+
+    function drawBall(x, y, rad, num, fit) {
       const c = Q.lottoColor(num);
       ctx.save();
-      ctx.beginPath(); ctx.arc(x, y + rad * 0.22, rad * 0.95, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(0,0,0,0.28)"; ctx.fill();
-      const g = ctx.createRadialGradient(x - rad * 0.35, y - rad * 0.4, rad * 0.08, x, y, rad);
-      g.addColorStop(0, "rgba(255,255,255,0.96)");
-      g.addColorStop(0.22, c.ring);
-      g.addColorStop(0.52, c.bg);
-      g.addColorStop(1, "rgba(0,0,0,0.50)");
-      ctx.beginPath(); ctx.arc(x, y, rad * (pop ? 1.12 : 1), 0, Math.PI * 2);
+      // contact shadow
+      ctx.beginPath(); ctx.arc(x, y + rad * 0.2, rad * 0.96, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.30)"; ctx.fill();
+      // glossy 3D body
+      const g = ctx.createRadialGradient(x - rad * 0.36, y - rad * 0.42, rad * 0.06, x, y, rad * 1.02);
+      g.addColorStop(0, "rgba(255,255,255,0.98)");
+      g.addColorStop(0.2, c.ring);
+      g.addColorStop(0.5, c.bg);
+      g.addColorStop(0.86, c.bg);
+      g.addColorStop(1, "rgba(0,0,0,0.52)");
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2);
       ctx.fillStyle = g; ctx.fill();
-      ctx.lineWidth = Math.max(3, rad * 0.13); ctx.strokeStyle = "rgba(255,255,255,0.78)"; ctx.stroke();
-      ctx.fillStyle = c.fg;
-      ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.font = "900 " + Math.max(13, rad * 0.86) + "px 'JetBrains Mono', Consolas, monospace";
-      ctx.fillText((num != null ? "#" + num : "?"), x, y + 1);
-      // tiny gloss
-      ctx.beginPath(); ctx.ellipse(x - rad * 0.32, y - rad * 0.42, rad * 0.25, rad * 0.14, -0.5, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255,255,255,0.48)"; ctx.fill();
+      // bright rim
+      ctx.lineWidth = Math.max(3, rad * 0.12); ctx.strokeStyle = "rgba(255,255,255,0.86)"; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, rad * 0.82, 0, Math.PI * 2);
+      ctx.lineWidth = Math.max(1.5, rad * 0.035); ctx.strokeStyle = "rgba(255,255,255,0.20)"; ctx.stroke();
+      // entry name: bold centered text with a crisp contrasting outline
+      if (fit) {
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.font = "900 " + fit.fs.toFixed(1) + "px " + NAME_FONT;
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(3, fit.fs * 0.2);
+        ctx.strokeStyle = c.line;
+        ctx.fillStyle = c.fg;
+        const lines = fit.lines;
+        const lh = fit.fs * 1.06;
+        const y0 = y - (lines.length - 1) * lh / 2 + fit.fs * 0.04;
+        for (let i = 0; i < lines.length; i++) {
+          ctx.strokeText(lines[i], x, y0 + i * lh);
+          ctx.fillText(lines[i], x, y0 + i * lh);
+        }
+      }
+      // tiny gloss highlight
+      ctx.beginPath(); ctx.ellipse(x - rad * 0.33, y - rad * 0.45, rad * 0.26, rad * 0.14, -0.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,255,255,0.55)"; ctx.fill();
       ctx.restore();
     }
+
     function frame() {
       const stillCanvas = document.getElementById("lottoDrumCanvas");
       if (!stillCanvas) { lottoRaf = 0; return; }
@@ -1375,74 +1422,72 @@
 
       // machine stand + base
       ctx.save();
-      ctx.fillStyle = "rgba(8, 12, 32, 0.85)";
+      ctx.fillStyle = "rgba(8, 12, 32, 0.88)";
       ctx.strokeStyle = "rgba(255,255,255,0.24)";
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 5;
+      const baseW = (R + 24) * 1.45, baseH = 44;
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(cx - R - 22, cy + R + 28, (R + 22) * 2, 48, 20);
-      else ctx.rect(cx - R - 22, cy + R + 28, (R + 22) * 2, 48);
+      if (ctx.roundRect) ctx.roundRect(cx - baseW / 2, cy + R + 26, baseW, baseH, 20);
+      else ctx.rect(cx - baseW / 2, cy + R + 26, baseW, baseH);
       ctx.fill(); ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(cx - R * 0.55, cy + R + 12); ctx.lineTo(cx - R * 0.26, cy + R + 30);
-      ctx.moveTo(cx + R * 0.55, cy + R + 12); ctx.lineTo(cx + R * 0.26, cy + R + 30);
+      ctx.moveTo(cx - R * 0.52, cy + R + 12); ctx.lineTo(cx - R * 0.26, cy + R + 28);
+      ctx.moveTo(cx + R * 0.52, cy + R + 12); ctx.lineTo(cx + R * 0.26, cy + R + 28);
       ctx.stroke();
       ctx.restore();
 
       // outer chrome chamber ring
       ctx.save();
       ctx.beginPath(); ctx.arc(cx, cy, R + 26, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(8, 12, 32, 0.9)"; ctx.fill();
+      ctx.fillStyle = "rgba(8, 12, 32, 0.92)"; ctx.fill();
       const ringG = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
       ringG.addColorStop(0, "#fff4bd"); ringG.addColorStop(0.3, "#ffd84d");
       ringG.addColorStop(0.55, "#ff7a4f"); ringG.addColorStop(0.8, "#c084fc"); ringG.addColorStop(1, "#39e5ff");
-      ctx.beginPath(); ctx.arc(cx, cy, R + 15, 0, Math.PI * 2);
-      ctx.lineWidth = 16; ctx.strokeStyle = ringG; ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, R + 12, 0, Math.PI * 2);
+      ctx.lineWidth = 20; ctx.strokeStyle = ringG; ctx.stroke();
       ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
       const glass = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.36, R * 0.08, cx, cy, R * 1.08);
       glass.addColorStop(0, "rgba(178, 221, 255, 0.34)");
       glass.addColorStop(0.5, "rgba(45, 66, 150, 0.35)");
       glass.addColorStop(1, "rgba(4, 8, 24, 0.92)");
       ctx.fillStyle = glass; ctx.fill();
-      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.stroke();
+      ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.stroke();
       // swirl airflow lines
       for (let k = 0; k < 4; k++) {
         const a = t * (0.75 + k * 0.16) * speedScale + k * 1.7;
         ctx.beginPath(); ctx.arc(cx, cy, R * (0.34 + k * 0.13), a, a + 0.85);
         ctx.strokeStyle = "rgba(255,255,255," + (0.13 + k * 0.025) + ")";
-        ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.stroke();
+        ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.stroke();
       }
       ctx.restore();
 
-      // swirling numbered balls
-      const n = balls.length;
+      // swirling entry-name balls (golden-angle spread so the drum always looks full & lively)
       for (let i = 0; i < n; i++) {
         const b = balls[i];
         const dir = i % 2 === 0 ? 1 : -1;
-        const speed = (1.25 + (i % 5) * 0.13) * dir * speedScale;
-        const ang = i * 2.399 + t * speed;
-        const wob = 0.5 + 0.42 * Math.sin(t * (1.2 + (i % 4) * 0.2) * speedScale + i * 1.7);
-        const rad = (R - 42) * Math.pow(Math.max(0.16, wob), 0.72);
-        let x = cx + Math.cos(ang) * rad;
-        let y = cy + Math.sin(ang * 1.14 + i * 0.65) * rad * 0.9;
-        const dx = x - cx, dy = y - cy, dist = Math.hypot(dx, dy);
-        const maxD = R - 44;
-        if (dist > maxD && dist > 0) { x = cx + dx / dist * maxD; y = cy + dy / dist * maxD; }
-        const ballRad = clamp(W * 0.033, 22, 28);
-        const pop = b.decoy ? false : (revealedNums.size > 0 && trayHint > 0 && i < revealedNums.size);
-        drawBall(x, y, ballRad, b.drawNumber, pop);
+        const speed = (1.05 + (i % 5) * 0.14) * dir * speedScale;
+        const ang = i * 2.399963 + t * speed;
+        const ring = 0.36 + 0.56 * ((i * 0.61803398875) % 1);
+        const wob = 0.9 + 0.1 * Math.sin(t * (1.0 + (i % 4) * 0.18) * speedScale + i * 1.7);
+        const rad = maxD * ring * wob;
+        const x = cx + Math.cos(ang) * rad;
+        const y = cy + Math.sin(ang) * rad;
+        drawBall(x, y, ballRad, b.drawNumber, fits[i]);
       }
 
       // shaft / chute to the right
       ctx.save();
+      const chW = W * 0.13, chH = 32;
+      const chX = cx + R + 6, chY = cy + R * 0.42;
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(cx + R + 2, cy + R * 0.52, W * 0.13, 26, 13);
-      else ctx.rect(cx + R + 2, cy + R * 0.52, W * 0.13, 26);
-      ctx.fillStyle = "rgba(8,12,32,0.82)"; ctx.fill();
-      ctx.strokeStyle = "rgba(255,216,77,0.7)"; ctx.lineWidth = 4; ctx.stroke();
+      if (ctx.roundRect) ctx.roundRect(chX, chY, chW, chH, 16);
+      else ctx.rect(chX, chY, chW, chH);
+      ctx.fillStyle = "rgba(8,12,32,0.86)"; ctx.fill();
+      ctx.strokeStyle = "rgba(255,216,77,0.7)"; ctx.lineWidth = 5; ctx.stroke();
       ctx.fillStyle = "#ffe698";
-      ctx.font = "800 18px Pretendard, 'Malgun Gothic', sans-serif";
+      ctx.font = "800 22px Pretendard, 'Malgun Gothic', sans-serif";
       ctx.textAlign = "left"; ctx.textBaseline = "middle";
-      ctx.fillText("OUT ➜", cx + R + 20, cy + R * 0.52 + 14);
+      ctx.fillText("OUT ➜", chX + 18, chY + chH / 2 + 1);
       ctx.restore();
 
       lottoRaf = requestAnimationFrame(frame);

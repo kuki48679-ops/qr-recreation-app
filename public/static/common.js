@@ -7,7 +7,7 @@
     { key: "clicker", icon: "⚡", name: "터치터치", tag: "스피드", desc: "10초·30초 또는 원하는 시간 동안 가장 빠르게 연타 배틀!", help: "호스트가 시작하면 초록색 버튼을 미친 듯이 연타하세요!", color: "#facc15" },
     { key: "ox", icon: "⭕❌", name: "OX 퀴즈", tag: "퀴즈", desc: "호스트가 출제한 문제를 O/X로 맞히고 빠른 정답 보너스까지!", help: "문제를 읽고 O 또는 X를 빠르게 선택하세요. 가장 빠르게 정답을 고른 참가자가 당첨!", color: "#38bdf8" },
     { key: "chosung", icon: "🔤", name: "초성 퀴즈", tag: "퀴즈", desc: "초성과 힌트를 보고 선착순으로 정답을 입력!", help: "화면의 초성과 힌트를 보고 정답을 입력하세요. 먼저 맞힌 사람이 당첨!", color: "#fb923c" },
-    { key: "lucky", icon: "🎲", name: "럭키 드로우", tag: "추첨", desc: "접속자 중 추첨으로 행운의 주인공을 뽑아요!", help: "로또 추첨기가 당첨 공을 하나씩 배출합니다. 당첨 공의 주인공이 바로 당첨!", color: "#c084fc" },
+    { key: "lucky", icon: "🎲", name: "럭키 드로우", tag: "추첨", desc: "접속자 중 추첨으로 행운의 주인공을 뽑아요!", help: "참가자의 입장명이 적힌 로또 공이 추첨기에서 섞이고, 당첨 공이 하나씩 배출됩니다. 당첨 공의 주인공이 바로 당첨!", color: "#c084fc" },
     { key: "balloon", icon: "🎈", name: "풍선 터뜨리기", tag: "협동", desc: "제한 시간 안에 펌프질! 100% 도달 시 팡! 시간 설정 가능.", help: "펌프질 버튼을 눌러 풍선 압력을 100%로 만들거나, 제한 시간 안에 가장 많이 펌프질하세요!", color: "#f472b6" },
     { key: "reaction", icon: "⏱️", name: "눈감고 10초", tag: "감각", desc: "타이머가 3초 후 사라져요. 10.00초에 가장 가까운 승리!", help: "처음 3초 동안 타이머를 본 뒤 사라집니다. 시작부터 10.00초라고 생각될 때 STOP을 누르세요!", color: "#2dd4bf" },
     { key: "stroop", icon: "🎨", name: "색깔 눈치 게임", tag: "집중", desc: "글자의 뜻이 아니라 글자의 색과 같은 버튼을 빠르게!", help: "글자의 뜻에 속지 말고, 글자가 칠해진 '색'과 같은 색 버튼을 빠르게 누르세요!", color: "#f87171" },
@@ -95,14 +95,14 @@
   }
 
   const LOTTO_COLORS = [
-    { bg: "#f6c90e", fg: "#211800", ring: "#fff3a8" },
-    { bg: "#2f7df6", fg: "#ffffff", ring: "#b7d4ff" },
-    { bg: "#ff5a6e", fg: "#ffffff", ring: "#ffc2ca" },
-    { bg: "#2f3b4c", fg: "#ffffff", ring: "#9ca9bd" },
-    { bg: "#28b463", fg: "#ffffff", ring: "#a9f0c4" },
-    { bg: "#ff8a2f", fg: "#2a1300", ring: "#ffd0a6" },
-    { bg: "#9b5de5", fg: "#ffffff", ring: "#d8bfff" },
-    { bg: "#18b8d4", fg: "#03202a", ring: "#a6efff" },
+    { bg: "#f6c90e", fg: "#211800", ring: "#fff3a8", line: "rgba(255,255,255,0.96)" },
+    { bg: "#2f7df6", fg: "#ffffff", ring: "#b7d4ff", line: "rgba(10,22,64,0.95)" },
+    { bg: "#ff5a6e", fg: "#ffffff", ring: "#ffc2ca", line: "rgba(74,10,20,0.95)" },
+    { bg: "#2f3b4c", fg: "#ffffff", ring: "#9ca9bd", line: "rgba(6,10,22,0.95)" },
+    { bg: "#28b463", fg: "#ffffff", ring: "#a9f0c4", line: "rgba(8,56,30,0.95)" },
+    { bg: "#ff8a2f", fg: "#2a1300", ring: "#ffd0a6", line: "rgba(255,255,255,0.96)" },
+    { bg: "#9b5de5", fg: "#ffffff", ring: "#d8bfff", line: "rgba(38,14,78,0.95)" },
+    { bg: "#18b8d4", fg: "#03202a", ring: "#a6efff", line: "rgba(255,255,255,0.96)" },
   ];
   function lottoColor(n) {
     const num = Math.max(1, Math.abs(Number(n) || 1));
@@ -111,6 +111,26 @@
   function lottoBallHtml(n, cls, label) {
     const c = lottoColor(n);
     return `<span class="lotto-ball ${cls || ""}" style="--ball-bg:${c.bg};--ball-fg:${c.fg};--ball-ring:${c.ring}">${escapeHtml(label != null ? label : "#" + n)}</span>`;
+  }
+  // Entry-name ball: the participant's nickname is the centerpiece inside the lotto ball.
+  // `size` is any CSS length (e.g. "clamp(86px, 8.4vw, 128px)"); the font size scales from it.
+  function lottoNameMetrics(name) {
+    const len = Array.from(String(name == null ? "" : name).trim()).length || 1;
+    if (len <= 2) return { ratio: 0.37, wrap: false };
+    if (len === 3) return { ratio: 0.28, wrap: false };
+    if (len === 4) return { ratio: 0.22, wrap: false };
+    if (len === 5) return { ratio: 0.175, wrap: false };
+    if (len === 6) return { ratio: 0.145, wrap: false };
+    if (len <= 9) return { ratio: 0.19, wrap: true };
+    if (len <= 12) return { ratio: 0.16, wrap: true };
+    return { ratio: 0.125, wrap: true };
+  }
+  function lottoNameBallHtml(n, name, cls, size) {
+    const c = lottoColor(n);
+    const label = String(name == null ? "" : name).trim() || "?";
+    const m = lottoNameMetrics(label);
+    const sizeCss = size || "64px";
+    return `<span class="lotto-ball name${m.wrap ? " wrap" : ""} ${cls || ""}" title="${escapeHtml(label)}" style="--ball-bg:${c.bg};--ball-fg:${c.fg};--ball-ring:${c.ring};--ball-size:${sizeCss};--fs-ratio:${m.ratio}"><span class="lbn-in">${escapeHtml(label)}</span></span>`;
   }
 
   function getTeamColors() {
@@ -359,7 +379,7 @@
   window.QRRec = {
     TEAM_NAMES, GAMES, GAME_MAP, teamName, teamClass, escapeHtml, formatClock, formatSec, formatSecPrecise,
     normalizeNickname, getOrCreateClientId, joinUrl, qrUrl, pinDeckHtml, placementText,
-    getTeamColors, toast, copyText, RT, LOTTO_COLORS, lottoColor, lottoBallHtml,
+    getTeamColors, toast, copyText, RT, LOTTO_COLORS, lottoColor, lottoBallHtml, lottoNameMetrics, lottoNameBallHtml,
     ARCADE_BG_EMOJIS, mountArcadeBackdrop, mountStageArcadeBackdrop, mountAllArcadeBackdrops,
   };
 

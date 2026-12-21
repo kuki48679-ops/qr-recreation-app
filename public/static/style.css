@@ -871,6 +871,9 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 .rl-lotto-list { display: flex; flex-direction: column; gap: 4px; }
 .rl-lotto-item { display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 9px; background: rgba(255,216,77,0.08); border: 1px solid rgba(255,216,77,0.26); font-size: 12px; font-weight: 800; }
 .rl-lotto-item b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-lotto-item .lotto-ball.name { flex-shrink: 0; }
+.winner-mobile-row .lotto-ball.name { flex-shrink: 0; }
+.winner-pill .lotto-ball.name { flex-shrink: 0; }
 .rl-lotto-item .rl-lotto-pts { margin-left: auto; font-family: var(--mono); color: var(--yellow); font-size: 11px; white-space: nowrap; }
 
 .rrl-list { display: flex; flex-direction: column; gap: 4px; }
@@ -895,25 +898,25 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 
 /* ------------------------------------------------------------------ lotto draw (럭키 드로우) */
 .gs-foot { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; position: relative; z-index: 2; }
-.lotto-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(260px, 0.95fr); gap: clamp(12px, 2vw, 28px); align-items: stretch; }
-.lotto-machine { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 0; }
-.lotto-drum-frame { position: relative; width: min(100%, 560px); aspect-ratio: 1.05; max-height: 100%; display: flex; align-items: center; justify-content: center; }
+.lotto-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.26fr) minmax(250px, 0.84fr); gap: clamp(12px, 1.6vw, 22px); align-items: stretch; }
+.lotto-machine { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 0; }
+.lotto-drum-frame { position: relative; width: min(100%, 660px); aspect-ratio: 900 / 800; max-height: 100%; display: flex; align-items: center; justify-content: center; }
 #lottoDrumCanvas { width: 100%; height: 100%; display: block; filter: drop-shadow(0 20px 42px rgba(0,0,0,0.5)); }
 .lotto-title-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 15px; border-radius: 99px; background: linear-gradient(135deg, rgba(255,77,141,0.28), rgba(255,209,77,0.2)); border: 1px solid rgba(255,255,255,0.28); font-weight: 900; font-size: clamp(14px, 1.45vw, 21px); color: #fff; }
 .lotto-title-chip b { color: var(--yellow); font-family: var(--mono); }
 .lotto-tray-wrap { display: flex; flex-direction: column; justify-content: center; gap: 9px; min-height: 0; }
-.lotto-tray { display: flex; flex-direction: column; gap: 9px; width: 100%; }
-.lotto-slot { display: flex; align-items: center; gap: 12px; padding: 10px 13px; border-radius: 20px; border: 2px dashed rgba(255,255,255,0.22); background: rgba(255,255,255,0.045); min-height: 86px; opacity: 0.7; transition: all 0.25s ease; flex: 1; }
+.lotto-tray { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.lotto-slot { display: flex; align-items: center; gap: 10px; padding: 8px 11px; border-radius: 20px; border: 2px dashed rgba(255,255,255,0.22); background: rgba(255,255,255,0.045); min-height: 96px; opacity: 0.7; transition: all 0.25s ease; flex: 1; }
 .lotto-slot.revealed { opacity: 1; border-style: solid; border-color: rgba(255,216,77,0.65); background: linear-gradient(120deg, rgba(255,216,77,0.16), rgba(255,77,141,0.10)); box-shadow: 0 8px 30px rgba(255,216,77,0.16); animation: lottoSlotPop 0.55s cubic-bezier(.16,1.45,.4,1) both; }
 @keyframes lottoSlotPop { from { transform: scale(0.72) translateY(16px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 .lotto-slot .ls-place { font-family: var(--mono); font-weight: 900; font-size: clamp(18px, 1.7vw, 26px); color: var(--muted); min-width: 34px; text-align: center; }
 .lotto-slot.revealed .ls-place { color: var(--yellow); }
 .lotto-slot .ls-info { min-width: 0; flex: 1; }
-.lotto-slot .ls-name { font-family: var(--display); font-weight: 900; font-size: clamp(18px, 2vw, 30px); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lotto-slot .ls-name { font-family: var(--display); font-weight: 900; font-size: clamp(20px, 2.2vw, 34px); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lotto-slot .ls-sub { font-size: 12px; color: var(--muted); font-weight: 700; }
 .lotto-slot .ls-pts { font-family: var(--mono); font-weight: 900; color: var(--green); font-size: clamp(14px, 1.25vw, 20px); white-space: nowrap; }
-.lotto-slot .ls-ball-empty { width: clamp(48px, 5vw, 74px); height: clamp(48px, 5vw, 74px); border-radius: 50%; border: 3px dashed rgba(255,255,255,0.3); display: inline-flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.36); font-family: var(--display); font-size: 24px; font-weight: 900; flex-shrink: 0; }
-.lotto-slot .lotto-ball { width: clamp(50px, 5.2vw, 78px); height: clamp(50px, 5.2vw, 78px); font-size: clamp(17px, 1.65vw, 25px); flex-shrink: 0; }
+.lotto-slot .ls-ball-empty { width: clamp(88px, 8.6vw, 128px); height: clamp(88px, 8.6vw, 128px); border-radius: 50%; border: 3px dashed rgba(255,255,255,0.3); display: inline-flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.36); font-family: var(--display); font-size: clamp(28px, 2.6vw, 40px); font-weight: 900; flex-shrink: 0; }
+.lotto-slot .lotto-ball { width: clamp(88px, 8.6vw, 128px); height: clamp(88px, 8.6vw, 128px); font-size: clamp(24px, 2.3vw, 34px); flex-shrink: 0; }
 .lotto-drum-caption { font-size: clamp(12px, 1.15vw, 17px); font-weight: 800; color: #d9e3ff; text-align: center; }
 .lotto-drum-caption b { color: var(--yellow); }
 .lotto-ball { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: radial-gradient(circle at 32% 26%, #fff 0 7%, var(--ball-ring) 8%, var(--ball-bg) 38%, var(--ball-bg) 64%, rgba(0,0,0,0.34) 100%); color: var(--ball-fg); font-family: var(--mono); font-weight: 900; border: 3px solid rgba(255,255,255,0.72); box-shadow: 0 8px 18px rgba(0,0,0,0.35), inset -5px -7px 12px rgba(0,0,0,0.22), inset 4px 5px 8px rgba(255,255,255,0.34); line-height: 1; white-space: nowrap; }
@@ -940,6 +943,7 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 .aud-lotto-winner { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 12px; background: rgba(255,255,255,0.06); border: 1px solid var(--line); font-weight: 800; font-size: 13px; }
 .aud-lotto-winner.me { background: rgba(255,216,77,0.14); border-color: rgba(255,216,77,0.55); }
 .aud-lotto-winner .alw-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aud-lotto-winner .lotto-ball.name { flex-shrink: 0; }
 .aud-lotto-winner .alw-pts { font-family: var(--mono); color: var(--green); font-size: 12px; }
 .aud-lotto-winner .lotto-ball { width: 36px; height: 36px; font-size: 11px; border-width: 2px; flex-shrink: 0; }
 .lotto-suspense { text-align: center; font-weight: 900; color: #ffe698; font-size: 14px; padding: 4px 0 2px; }
@@ -949,7 +953,7 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 /* extra shared tweaks */
 .aud-my-lotto { margin-bottom: 10px; min-width: 0; }
 .aud-my-lotto .aud-lotto-own { margin-bottom: 0; padding: 9px 11px; }
-.aud-my-lotto .lotto-ball { width: 52px; height: 52px; font-size: 16px; flex-shrink: 0; }
+.aud-my-lotto .lotto-ball { width: 64px; height: 64px; font-size: 16px; flex-shrink: 0; }
 .winner-mobile-row.me { border-color: rgba(255,216,77,0.6); background: rgba(255,216,77,0.12); }
 .hdr-btn.demo { border-color: rgba(232,121,249,0.42); color: #f0c9ff; background: rgba(232,121,249,0.10); }
 .hdr-btn.demo.on { background: linear-gradient(135deg, #7c3aed, #e879f9); border-color: transparent; color: #fff; box-shadow: 0 4px 16px rgba(232,121,249,0.32); }
@@ -1315,10 +1319,10 @@ input:focus, select:focus, textarea:focus {
 
 /* responsive tweaks */
 @media (max-width: 1180px) {
-  .lotto-stage { grid-template-columns: minmax(0, 1fr) minmax(210px, 0.85fr); gap: 10px; }
-  .lotto-slot { min-height: 68px; padding: 7px 9px; gap: 8px; }
-  .lotto-slot .ls-ball-empty { width: 46px; height: 46px; }
-  .lotto-slot .lotto-ball { width: 48px; height: 48px; font-size: 16px; }
+  .lotto-stage { grid-template-columns: minmax(0, 1.15fr) minmax(200px, 0.85fr); gap: 10px; }
+  .lotto-slot { min-height: 76px; padding: 7px 9px; gap: 8px; }
+  .lotto-slot .ls-ball-empty { width: 72px; height: 72px; }
+  .lotto-slot .lotto-ball { width: 72px; height: 72px; font-size: 18px; }
 }
 @media (max-width: 1180px) {
   .host-shell { grid-template-columns: minmax(0, 1fr) 340px; gap: 9px; padding: 9px 10px 6px; }
@@ -1477,3 +1481,55 @@ input:focus, select:focus, textarea:focus {
 .aud-body.aud-game-mode #btnDbTap { min-height: 96px !important; }
 /* lucky */
 .aud-body.aud-game-mode .aud-lotto-drum { width: 200px; height: 200px; }
+
+/* ------------------------------------------------------------------ lotto ball with entry name (입장명) */
+.lotto-ball.name { width: var(--ball-size, 64px); height: var(--ball-size, 64px); font-family: var(--display); font-size: calc(var(--ball-size, 64px) * var(--fs-ratio, 0.28)); font-weight: 900; letter-spacing: -0.04em; line-height: 1; padding: 0; }
+.lotto-ball.name .lbn-in { display: block; max-width: 86%; text-align: center; white-space: nowrap; }
+.lotto-ball.name.wrap .lbn-in { white-space: normal; word-break: break-all; line-height: 1.04; max-width: 74%; }
+.aud-lotto-ring span.lotto-ball.name { position: absolute; border-width: 2px; box-shadow: 0 3px 7px rgba(0,0,0,0.35); }
+.aud-lotto-ring span.lotto-ball.name .lbn-in { max-width: 80%; }
+.aud-lotto-ring span.lotto-ball.name.wrap .lbn-in { max-width: 70%; }
+
+/* ------------------------------------------------------------------ OX question bank & explanation */
+.ox-bank { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.ox-bank-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ox-bank-title { font-size: 12.5px; font-weight: 900; color: #eaf2ff; }
+.ox-bank-sub { font-size: 10.5px; font-weight: 700; color: var(--muted); }
+.ox-shuffle-btn { min-height: 32px; padding: 5px 10px; border-radius: 9px; border: 1px solid rgba(0, 240, 255, 0.45); background: rgba(0, 240, 255, 0.10); color: #d6fbff; font-size: 12px; font-weight: 900; white-space: nowrap; }
+.ox-shuffle-btn:hover { background: rgba(0, 240, 255, 0.2); }
+.ox-cat-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.ox-cat-pill { display: flex; align-items: center; gap: 5px; min-height: 38px; padding: 6px 8px; border-radius: 11px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.05); color: var(--text); font-size: 12px; font-weight: 800; text-align: left; }
+.ox-cat-pill .oc-ico { font-size: 15px; }
+.ox-cat-pill .oc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ox-cat-pill .oc-count { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.ox-cat-pill:hover { background: rgba(255, 255, 255, 0.11); }
+.ox-cat-pill.active { border-color: var(--yellow); background: linear-gradient(135deg, rgba(255, 214, 10, 0.22), rgba(255, 46, 147, 0.14)); color: #fff; box-shadow: 0 0 14px rgba(255, 214, 10, 0.18); }
+.ox-cat-pill.active .oc-count { color: #fff3b0; }
+.ox-deck-box { border: 1px solid rgba(0, 240, 255, 0.32); border-radius: 13px; background: rgba(4, 10, 26, 0.55); padding: 8px; display: flex; flex-direction: column; gap: 7px; }
+.ox-deck-head { display: flex; align-items: center; justify-content: space-between; gap: 7px; flex-wrap: wrap; }
+.ox-deck-info { font-size: 12px; font-weight: 800; color: #dff7ff; }
+.ox-deck-info b { font-family: var(--mono); color: var(--yellow); font-size: 14px; }
+.ox-next-btn { min-height: 34px; padding: 5px 11px; border-radius: 10px; border: 1px solid rgba(255, 214, 10, 0.65); background: linear-gradient(180deg, #ffef7a, #ffd60a 55%, #e0b000); color: #231a00; font-size: 12.5px; font-weight: 900; white-space: nowrap; box-shadow: 0 3px 0 #7a5c00; }
+.ox-next-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #7a5c00; }
+.ox-q-pills { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
+.ox-q-pill { min-height: 28px; padding: 2px 0; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.05); color: var(--muted); font-family: var(--mono); font-size: 11px; font-weight: 900; }
+.ox-q-pill.active { border-color: var(--cyan); background: rgba(0, 240, 255, 0.2); color: #fff; }
+.ox-meta { display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap; }
+.ox-cat-badge, .ox-deck-badge { display: inline-flex; align-items: center; padding: 3px 11px; border-radius: 99px; font-size: clamp(11px, 1vw, 15px); font-weight: 900; }
+.ox-cat-badge { background: rgba(255, 214, 10, 0.14); border: 1px solid rgba(255, 214, 10, 0.5); color: #ffeeb0; }
+.ox-deck-badge { background: rgba(0, 240, 255, 0.12); border: 1px solid rgba(0, 240, 255, 0.42); color: #d6fbff; font-family: var(--mono); }
+.ox-explain-box { display: flex; align-items: flex-start; gap: 8px; width: min(100%, 760px); margin-top: 4px; padding: 10px 15px; border-radius: 14px; background: rgba(255, 214, 10, 0.10); border: 1px solid rgba(255, 214, 10, 0.42); text-align: left; font-size: clamp(13px, 1.25vw, 19px); font-weight: 800; color: #fff6cf; line-height: 1.4; word-break: keep-all; }
+.ox-explain-box .oeb-tag { flex-shrink: 0; color: var(--yellow); font-weight: 900; }
+.ox-explain-box .oeb-text { min-width: 0; }
+.ox-explain-box.hidden { display: none; }
+/* remote OX live card */
+.rl-ox-card { border: 1px solid rgba(255, 214, 10, 0.34); border-radius: 13px; background: rgba(4, 8, 20, 0.6); padding: 9px 11px; display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; }
+.rl-ox-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10.5px; font-weight: 800; }
+.rl-ox-cat { padding: 2px 8px; border-radius: 99px; background: rgba(255, 214, 10, 0.14); border: 1px solid rgba(255, 214, 10, 0.45); color: #ffeeb0; }
+.rl-ox-pos { color: var(--cyan); font-family: var(--mono); }
+.rl-ox-q { font-size: 14px; font-weight: 900; line-height: 1.38; color: #f4f8ff; word-break: keep-all; }
+.rl-ox-ans { font-size: 13px; font-weight: 900; color: var(--green); }
+.rl-ox-ans b { color: var(--yellow); }
+.rl-ox-explain { font-size: 12px; font-weight: 800; line-height: 1.42; color: #fff3c4; background: rgba(255, 214, 10, 0.08); border: 1px solid rgba(255, 214, 10, 0.3); border-radius: 10px; padding: 6px 8px; word-break: keep-all; }
+.rl-ox-explain .roe-tag { color: var(--yellow); margin-right: 5px; }
+.rl-ox-wait { font-size: 11px; font-weight: 700; color: var(--muted); }

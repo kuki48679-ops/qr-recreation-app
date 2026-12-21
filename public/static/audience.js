@@ -133,7 +133,7 @@
       els.audWho.style.display = "flex";
       updateHeaderMe();
       updateStatusCard();
-      toast(`입장 완료! 🎱 내 추첨 번호는 #${me.drawNumber}번이에요.`, "ok", 2800);
+      toast(`입장 완료! 🎱 내 입장명 '${me.name}' 공으로 참여해요.`, "ok", 2800);
       currentCtxKey = "__none__";
       if (state) handleState(state);
     }).catch(function (e) {
@@ -286,18 +286,19 @@
 
   function updateMyLottoBar() {
     if (!me) { els.audMyLottoBar.classList.add("hidden"); return; }
-    const n = me.drawNumber || "?";
+    const n = me.drawNumber || 1;
+    const myName = me.name || joinedName || "참가자";
     const inLucky = state && state.activeGame === "lucky";
-    const sig = n + "|" + (inLucky ? "1" : "0");
+    const sig = n + "|" + myName + "|" + (inLucky ? "1" : "0");
     if (sig === myLottoSig) return;
     myLottoSig = sig;
     els.audMyLottoBar.classList.remove("hidden");
     els.audMyLottoBar.innerHTML = `<div class="aud-lotto-own" style="margin-bottom:0">
-      ${Q.lottoBallHtml(n, "", "#" + n)}
+      ${Q.lottoNameBallHtml(n, myName, "", "64px")}
       <div style="min-width:0">
-        <div class="alo-label">내 추첨 번호</div>
-        <div class="alo-num">#${n}번 로또 볼</div>
-        <div class="alo-sub">${inLucky ? "🎱 지금 로또 추첨에 이 번호로 참여 중!" : "럭키 드로우가 시작되면 이 번호로 자동 추첨!"}</div>
+        <div class="alo-label">내 로또 공</div>
+        <div class="alo-num">${escapeHtml(myName)}</div>
+        <div class="alo-sub">${inLucky ? "🎱 지금 럭키 드로우에 내 입장명으로 참여 중!" : "럭키 드로우가 시작되면 내 입장명 공으로 자동 추첨!"}</div>
       </div>
     </div>`;
   }
@@ -366,7 +367,7 @@
     if (state.phase === "idle" || state.phase === "countdown" || r.preview) {
       let extra = "";
       if (state.activeGame === "lucky" && me) {
-        extra = `<div class="ctrl-hint-box" style="text-align:center">🎱 내 추첨 번호는 <b>#${me.drawNumber}번</b>! 로또 추첨기에 이 번호가 들어가요.</div>`;
+        extra = `<div class="ctrl-hint-box" style="text-align:center">🎱 내 입장명 <b>${escapeHtml(me.name || joinedName || "")}</b> 공이 로또 추첨기에 들어가요.</div>`;
       }
       card.innerHTML = `${ctrlHead(g, `<span class="ctrl-timer">${state.phase === "countdown" ? "3초 후 시작" : "대기 중"}</span>`)}
         <div class="ctrl-hero-icon">${g.icon}</div>
@@ -399,12 +400,14 @@
 
     if (key === "ox") {
       return `${ctrlHead(g, autoTimer(r))}
+        ${(r.category || r.deckPos) ? `<div class="ox-meta" style="margin-bottom:2px">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : ""}
         <div class="ctrl-wait-title" style="font-size:21px;line-height:1.35;margin:2px 0 4px">${escapeHtml(r.question)}</div>
         <div class="ox-buttons">
           <button type="button" class="ox-btn o" id="btnOxO" data-choice="O"><span>⭕</span><span class="ob-count" id="oxCountO">0명</span></button>
           <button type="button" class="ox-btn x" id="btnOxX" data-choice="X"><span>❌</span><span class="ob-count" id="oxCountX">0명</span></button>
         </div>
-        <div id="audOxMsg" class="ox-result-tag">빠르게 O 또는 X를 선택하세요!</div>`;
+        <div id="audOxMsg" class="ox-result-tag">빠르게 O 또는 X를 선택하세요!</div>
+        <div id="audOxExplain" class="ox-explain-box hidden" style="width:100%;margin-top:8px;font-size:13px;padding:8px 10px"></div>`;
     }
 
     if (key === "chosung") {
@@ -557,13 +560,14 @@
       sample = out;
     }
     const n = sample.length;
-    const radius = 50;
     return sample.map(function (c, i) {
       const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
-      const x = 68 + Math.cos(ang) * radius - 15;
-      const y = 68 + Math.sin(ang) * radius - 15;
+      const xPct = 50 + Math.cos(ang) * 33;
+      const yPct = 50 + Math.sin(ang) * 33;
       const col = Q.lottoColor(c.drawNumber);
-      return `<span style="left:${x}px;top:${y}px;--ball-bg:${col.bg};--ball-fg:${col.fg};--ball-ring:${col.ring}">#${c.drawNumber}</span>`;
+      const label = String(c.name || "").trim() || "?";
+      const m = Q.lottoNameMetrics(label);
+      return `<span class="lotto-ball name${m.wrap ? " wrap" : ""}" style="left:calc(${xPct.toFixed(1)}% - 19px);top:calc(${yPct.toFixed(1)}% - 19px);--ball-bg:${col.bg};--ball-fg:${col.fg};--ball-ring:${col.ring};--ball-size:38px;--fs-ratio:${m.ratio}"><span class="lbn-in">${escapeHtml(label)}</span></span>`;
     }).join("");
   }
 
@@ -591,15 +595,15 @@
       const mine = winners.find(function (w) { return w.clientId === clientId; });
       if (mine) {
         body += `<div class="lotto-celebrate">
-          ${Q.lottoBallHtml(mine.drawNumber, "xl", "#" + mine.drawNumber)}
-          <div class="lc-title">🎉 내 번호가 뽑혔어요!</div>
-          <div class="lc-sub">${escapeHtml(mine.name)}님 로또 당첨! 🎉</div>
+          ${Q.lottoNameBallHtml(mine.drawNumber, mine.name, "xl", "136px")}
+          <div class="lc-title">🎉 내 입장명이 뽑혔어요!</div>
+          <div class="lc-sub">${escapeHtml(mine.name)}님 럭키 드로우 당첨! 🎉</div>
         </div>`;
       }
       body += `<div class="winners-mobile-list">${winners.map(function (w, i) {
         return `<div class="winner-mobile-row ${i === 0 ? "top" : ""} ${w.clientId === clientId ? "me" : ""}">
           <span class="wmr-rank">${i + 1}</span>
-          ${Q.lottoBallHtml(w.drawNumber, "sm", "#" + w.drawNumber)}
+          ${Q.lottoNameBallHtml(w.drawNumber, w.name, "sm-name", "44px")}
           <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
         </div>`;
       }).join("") || `<div class="empty-note">당첨자가 없어요.</div>`}</div>`;
@@ -649,12 +653,12 @@
         return `<div class="my-rank-card first" id="audMyRank">
           <div class="mrc-kicker">🎉 내가 ${rank}등! 🏆 당첨!</div>
           <div class="mrc-rank">🏅 내 등수: <b>${rank}등</b> <span>/ ${totalCand}명 중</span></div>
-          <div class="mrc-record">내 번호 #${me ? me.drawNumber : "?"}번으로 럭키 드로우 당첨! 🎱</div>
+          <div class="mrc-record">🎱 내 입장명 <b>${escapeHtml(me ? me.name : "")}</b> 공이 럭키 드로우에 당첨!</div>
         </div>`;
       }
       return `<div class="my-rank-card" id="audMyRank">
         <div class="mrc-kicker">🎈 아쉽지만 이번엔 미당첨 (당첨자 ${winners.length}명)</div>
-        <div class="mrc-rank"><span>내 번호 #${me ? me.drawNumber : "?"}번 · 총 ${totalCand}명 중</span></div>
+        <div class="mrc-rank"><span>내 입장명 ${escapeHtml(me ? me.name : "")} · 총 ${totalCand}명 중</span></div>
         <div class="mrc-record">다음 추첨을 노려 보세요!</div>
       </div>`;
     }
@@ -895,6 +899,16 @@
       else if (selected) { msg.textContent = `${selected} 선택 완료! 정답 공개를 기다려 주세요`; msg.style.color = "var(--yellow)"; }
       else { msg.textContent = "빠르게 O 또는 X를 선택하세요!"; msg.style.color = ""; }
     }
+    const exBox = document.getElementById("audOxExplain");
+    if (exBox) {
+      if (r.revealed && r.explain) {
+        exBox.classList.remove("hidden");
+        exBox.innerHTML = `<span class="oeb-tag">💡 해설</span><span class="oeb-text">${escapeHtml(r.explain)}</span>`;
+      } else {
+        exBox.classList.add("hidden");
+        exBox.innerHTML = "";
+      }
+    }
   }
 
   function submitChosung(raw) {
@@ -958,12 +972,12 @@
     let celHtml = "";
     if (mineWin) {
       celHtml = `<div class="lotto-celebrate">
-        ${Q.lottoBallHtml(mineWin.drawNumber, "xl", "#" + mineWin.drawNumber)}
-        <div class="lc-title">🎉 내 번호가 뽑혔어요!</div>
-        <div class="lc-sub">${escapeHtml(mineWin.name)}님 로또 당첨! 🎉</div>
+        ${Q.lottoNameBallHtml(mineWin.drawNumber, mineWin.name, "xl", "136px")}
+        <div class="lc-title">🎉 내 입장명이 뽑혔어요!</div>
+        <div class="lc-sub">${escapeHtml(mineWin.name)}님 럭키 드로우 당첨! 🎉</div>
       </div>`;
     } else if (ended && revealed.length) {
-      celHtml = `<div class="lotto-celebrate"><div style="font-size:42px">🎈</div><div class="lc-title" style="font-size:21px;color:#fff">이번엔 아쉽게…</div><div class="lc-sub">내 번호 #${me ? me.drawNumber : "?"} · 다음 추첨을 노려 보세요!</div></div>`;
+      celHtml = `<div class="lotto-celebrate"><div style="font-size:42px">🎈</div><div class="lc-title" style="font-size:21px;color:#fff">이번엔 아쉽게…</div><div class="lc-sub">내 입장명 ${escapeHtml(me ? me.name : "")} · 다음 추첨을 노려 보세요!</div></div>`;
     }
     if (celebrate && celHtml !== local.lottoCelebrateSig) {
       local.lottoCelebrateSig = celHtml;
@@ -972,7 +986,7 @@
     if (winnersBox) {
       const wHtml = revealed.map(function (w, i) {
         return `<div class="aud-lotto-winner ${w.clientId === clientId ? "me" : ""}">
-          ${Q.lottoBallHtml(w.drawNumber, "", "#" + w.drawNumber)}
+          ${Q.lottoNameBallHtml(w.drawNumber, w.name, "", "42px")}
           <span class="alw-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
         </div>`;
       }).join("");

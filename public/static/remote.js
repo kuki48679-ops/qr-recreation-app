@@ -17,7 +17,7 @@
   const DRAFT_KEY = "qrrec_remote_draft_v1";
   let draft = {
     clicker: { duration: 10 },
-    ox: { question: "", answer: "O" },
+    ox: { question: "", answer: "O", explain: "", category: "", deck: [], deckIndex: 0 },
     chosung: { chosung: "", hint: "", answer: "" },
     balloon: { duration: 30 },
     decibel: { duration: 15 },
@@ -404,12 +404,19 @@
         out.chips.push({ l: "정답자", v: correctN + "명", tone: "yellow" });
       }
       const o = counts.O || 0, x = counts.X || 0, sum = o + x;
+      const rv = r.revealed || isEnded;
+      let oxExtra = `<div class="rl-ox-card">
+        <div class="rl-ox-meta">${r.category ? `<span class="rl-ox-cat">${escapeHtml(r.category)}</span>` : ""}${r.deckPos ? `<span class="rl-ox-pos">${r.deckPos}/${r.deckTotal || 10}번 문제</span>` : ""}</div>
+        <div class="rl-ox-q">${escapeHtml(r.question || "")}</div>
+        ${rv ? `<div class="rl-ox-ans">정답은 <b>${r.answer === "X" ? "❌ X" : "⭕ O"}</b>!</div>${r.explain ? `<div class="rl-ox-explain"><span class="roe-tag">💡 해설</span>${escapeHtml(r.explain)}</div>` : ""}` : `<div class="rl-ox-wait">정답 공개를 누르면 정답과 해설이 여기에 표시됩니다.</div>`}
+      </div>`;
       if (sum > 0) {
-        out.extraHtml = `<div class="rl-split">
+        oxExtra += `<div class="rl-split">
           <div class="rl-split-bar"><span style="width:${Math.round(o / sum * 100)}%"></span></div>
           <div class="rl-split-cap"><span>⭕ O ${o}표</span><span>❌ X ${x}표</span></div>
         </div>`;
       }
+      out.extraHtml = oxExtra;
       if (r.revealed || isEnded) {
         out.rows = (r.winners || []).slice(0, 5).map(function (w) {
           return mkRow(w.clientId, pm, (w.choice === "X" ? "❌" : "⭕") + " 정답", {
@@ -464,10 +471,10 @@
       }
       if (isPlaying) out.note = nextTxt ? `🎱 로또 추첨 중 · ${nextTxt}` : `🎱 로또 추첨 중 · ${revealed.length}/${total} 공 배출`;
       out.extraHtml = revealed.length ? `<div class="rl-lotto-list">${revealed.map(function (w) {
-        return `<span class="rl-lotto-item">${Q.lottoBallHtml(w.drawNumber != null ? w.drawNumber : "?", "sm")}<b>${escapeHtml(w.name)}</b></span>`;
+        return `<span class="rl-lotto-item">${Q.lottoNameBallHtml(w.drawNumber != null ? w.drawNumber : 1, w.name, "sm-name", "38px")}<b>${escapeHtml(w.name)}</b><span class="rl-lotto-pts">럭키 드로우 당첨</span></span>`;
       }).join("")}</div>` : "";
       out.rows = revealed.slice(0, 5).map(function (w) {
-        return mkRow(w.clientId, pm, "#" + (w.drawNumber != null ? w.drawNumber : "?") + "번 공", {
+        return mkRow(w.clientId, pm, "럭키 드로우 당첨", {
           name: w.name, team: w.team, winner: true,
         });
       });
@@ -905,15 +912,8 @@
         durationHtml("rmDecibelDur", [10, 15, 20], draft.decibel.duration, 5, 60) +
         `<div class="config-note">최고 데시벨 <b>Top 5</b> 시상!</div>`;
     } else if (key === "ox") {
-      html += `<label class="field-label" for="rmOxQuestion">❓ OX 문제</label>
-        <textarea id="rmOxQuestion" maxlength="200" placeholder="예: 대한민국의 수도는 서울이다.">${escapeHtml(draft.ox.question)}</textarea>
-        <label class="field-label">정답</label>
-        <div class="seg" id="rmOxAnsSeg" style="width:100%">
-          <button type="button" data-ans="O" class="${draft.ox.answer === "O" ? "active" : ""}" style="flex:1">⭕ O</button>
-          <button type="button" data-ans="X" class="${draft.ox.answer === "X" ? "active" : ""}" style="flex:1">❌ X</button>
-        </div>
-        <button type="button" class="btn yellow block" id="rmRevealBtn" disabled>⭕❌ 정답 공개</button>
-        <div class="config-note">정답 공개 시 <b>가장 빠르게 정답을 고른 참가자</b>가 당첨! <b>시작 후 '정답 공개'</b>를 누르면 즉시 결과!</div>`;
+      html += Q.oxConfigHtml("rmOx", draft.ox);
+      html += `<button type="button" class="btn yellow block" id="rmRevealBtn" disabled>⭕❌ 정답 공개</button>`;
     } else if (key === "chosung") {
       html += `<label class="field-label" for="rmChoChars">🔤 초성 <span class="muted">(비워두면 정답에서 자동 생성)</span></label>
         <input type="text" id="rmChoChars" maxlength="30" placeholder="예: ㅅㅇㅌ" value="${escapeHtml(draft.chosung.chosung)}">
@@ -925,7 +925,7 @@
         <div class="config-note">가장 먼저 맞힌 <b>당첨 인원(1~3명)</b>이 당첨! <b>시작 후 '정답 공개'</b>로 바로 마무리할 수 있어요.</div>`;
     } else {
       const notes = {
-        lucky: "🎱 로또 추첨기! 참가자마다 <b>내 추첨 번호 #1, #2, #3…</b>이 자동 배정되고, 로또 공이 섞여 당첨 공이 트레이로 하나씩 나와요. 당첨 인원만큼 뽑혀요.",
+        lucky: "🎱 로또 추첨기! 참가자의 <b>입장명</b>이 적힌 로또 공이 섞이고, 당첨 공이 트레이로 하나씩 나와요. 당첨 인원만큼 뽑혀요.",
         reaction: "⏱️ 시작 후 <b>3초 동안 타이머 표시 → 사라짐</b>. 참가자가 10.00초에 가장 가깝게 STOP! 상위 1~3등 당첨.",
         stroop: "🎨 8문제! 글자 뜻이 아니라 <b>글자 색</b>과 같은 버튼을 빠르게. 완주 시간 + 오답당 1초 페널티.",
         race: "🏃 참가자 전원 달리기! 먼저 결승선을 통과한 <b>당첨 인원</b> 당첨.",
@@ -942,15 +942,9 @@
     if (key === "balloon") bindDuration("rmBalloonDur", draft.balloon, 5, 180, "rmBalloonDurLabel");
     if (key === "decibel") bindDuration("rmDecibelDur", draft.decibel, 5, 60, "rmDecibelDurLabel");
     if (key === "ox") {
-      const q = document.getElementById("rmOxQuestion");
-      q.addEventListener("input", function () { draft.ox.question = q.value.slice(0, 200); saveDraft(); });
-      const seg = document.getElementById("rmOxAnsSeg");
-      seg.querySelectorAll("button").forEach(function (b) {
-        b.addEventListener("click", function () {
-          draft.ox.answer = b.dataset.ans;
-          seg.querySelectorAll("button").forEach(function (x) { x.classList.toggle("active", x === b); });
-          saveDraft();
-        });
+      Q.bindOxConfig("rmOx", draft.ox, {
+        onEdit: saveDraft,
+        onRerender: function () { saveDraft(); renderConfig("ox"); },
       });
     }
     if (key === "chosung") {
@@ -985,7 +979,7 @@
     if (key === "clicker") cfg = { duration: draft.clicker.duration };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
-    else if (key === "ox") cfg = { question: draft.ox.question, answer: draft.ox.answer };
+    else if (key === "ox") cfg = Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
     else if (key === "chosung") cfg = { chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer };
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
       if (!res.ok) toast(res.message || "게임을 시작하지 못했어요.", "err");

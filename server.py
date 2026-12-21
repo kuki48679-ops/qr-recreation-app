@@ -587,6 +587,9 @@ class Hub:
             return {
                 "key": key, "question": r["question"],
                 "answer": r["answer"] if (r["revealed"] or host) else None,
+                "explain": r.get("explain", "") if (r["revealed"] or host) else None,
+                "category": r.get("category", ""),
+                "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
                 "startedAt": r["started_at"], "endsAt": r["ends_at"],
                 "revealed": r["revealed"], "counts": counts, "answers": answers,
                 "answeredCount": len(r["answers"]),
@@ -1490,9 +1493,21 @@ class Hub:
                 return {"ok": False, "message": "OX 퀴즈 문제를 입력해 주세요."}
             if answer not in ("O", "X"):
                 return {"ok": False, "message": "정답(O 또는 X)을 선택해 주세요."}
+            explain = clean_text(cfg.get("explain"), 160)
+            category = clean_text(cfg.get("category"), 40)
+            try:
+                deck_pos = int(cfg.get("deckPos") or 0)
+            except Exception:
+                deck_pos = 0
+            try:
+                deck_total = int(cfg.get("deckTotal") or 0)
+            except Exception:
+                deck_total = 0
             duration = 15
             r = {
                 "key": "ox", "question": question, "answer": answer,
+                "explain": explain, "category": category,
+                "deck_pos": deck_pos, "deck_total": deck_total,
                 "started_at": now, "ends_at": now + duration * 1000,
                 "revealed": False, "answers": {}, "active_ids": active_ids, "winners": [],
             }
@@ -1764,6 +1779,9 @@ class Hub:
             summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명 · 가장 빠른 정답자 {awarded[0]['name']}님 당첨!"
         else:
             summary = f"정답은 {r['answer']}! 정답자 {len(correct)}명"
+        explain = r.get("explain") or ""
+        if explain:
+            summary = f"{summary} · 💡 {explain}"
         self.begin_finish(r, summary)
         asyncio.create_task(self.emit_sfx("win" if correct else "buzz"))
 
@@ -1800,8 +1818,7 @@ class Hub:
                 })
         self.award(r, entries)
         names = ", ".join(w["name"] for w in r.get("winners", []))
-        nums = ", ".join("#%s" % w.get("drawNumber", "?") for w in r.get("winners", []))
-        self.begin_finish(r, f"🎉 럭키 드로우 당첨! {names} ({nums})" if names else "당첨자가 없어요.")
+        self.begin_finish(r, f"🎉 럭키 드로우 당첨! {names}" if names else "당첨자가 없어요.")
         asyncio.create_task(self.emit_sfx("win"))
 
     # ================================================================== GAME: BALLOON
