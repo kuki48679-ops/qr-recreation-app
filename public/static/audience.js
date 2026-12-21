@@ -226,6 +226,7 @@
       lastCdNum = null;
     }
     prevPhase = st.phase;
+    updateGameMode(st);
     updateAudCountdown();
 
     if (!joined) return;
@@ -272,6 +273,15 @@
     else if (g) sub = "다음 게임 미리보기 · 잠시만 기다려 주세요";
     else sub = "호스트가 게임을 고르는 중이에요";
     els.ascSub.textContent = sub;
+  }
+
+  // Full-screen game mode on /join during countdown & playing:
+  // hides the top status card + bottom chat dock so the controller fills 100dvh.
+  function updateGameMode(st) {
+    const on = !!(joined && st && st.activeGame && (st.phase === "countdown" || st.phase === "playing"));
+    if (document.body.classList.contains("aud-game-mode") !== on) {
+      document.body.classList.toggle("aud-game-mode", on);
+    }
   }
 
   function updateMyLottoBar() {
@@ -585,11 +595,9 @@
           <div class="lc-title">🎉 내 번호가 뽑혔어요!</div>
           <div class="lc-sub">${escapeHtml(mine.name)}님 로또 당첨! 🎉</div>
         </div>`;
-      } else if (winners.length) {
-        body += `<div class="lotto-celebrate"><div style="font-size:46px">🎈</div><div class="lc-title" style="font-size:23px;color:#fff">이번엔 아쉽게…</div><div class="lc-sub">내 번호 #${me ? me.drawNumber : "?"} · 다음 추첨을 노려 보세요!</div></div>`;
       }
       body += `<div class="winners-mobile-list">${winners.map(function (w, i) {
-        return `<div class="winner-mobile-row top">
+        return `<div class="winner-mobile-row ${i === 0 ? "top" : ""} ${w.clientId === clientId ? "me" : ""}">
           <span class="wmr-rank">${i + 1}</span>
           ${Q.lottoBallHtml(w.drawNumber, "sm", "#" + w.drawNumber)}
           <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
@@ -620,18 +628,69 @@
       body += `<div class="empty-note">이번 라운드에는 당첨자가 없어요.</div>`;
     }
 
-    const myWin = winners.find(function (w) { return w.clientId === clientId; });
-    let myLine = "";
-    if (myWin) {
-      myLine = `🎉 내가 ${winners.indexOf(myWin) + 1}등! 🏆 당첨!`;
-    }
     return `${ctrlHead(g, `<span class="ctrl-timer" style="color:var(--muted)">라운드 종료</span>`)}
-      <div class="ctrl-hero-icon">${g.icon}</div>
-      <div class="ctrl-wait-title">${escapeHtml(g.name)} 결과</div>
+      <div class="ctrl-wait-title aud-result-title">${g.icon} ${escapeHtml(g.name)} 결과</div>
+      ${myRankCardHtml(r)}
       <div class="aud-result-card">${body}</div>
       <div class="ctrl-summary">${escapeHtml(r.summary || "라운드가 끝났어요!")}</div>
-      <div class="ctrl-my-rank" style="font-size:14px;color:#ffe89a">${escapeHtml(myLine || "다음 게임을 기다려 주세요!")}</div>
       <div class="ctrl-hint-box" style="text-align:center">다음 게임이 시작되면 이 화면이 자동으로 바뀝니다! 🎮</div>`;
+  }
+
+  // Prominent own-rank badge/card for every participant at round end (내 등수 N등 / M명 · 내 기록).
+  function myRankCardHtml(r) {
+    const key = r.key;
+    const winners = r.winners || [];
+
+    if (key === "lucky") {
+      const myIdx = winners.findIndex(function (w) { return w.clientId === clientId; });
+      const totalCand = (r.candidates || []).length || winners.length;
+      if (myIdx >= 0) {
+        const rank = myIdx + 1;
+        return `<div class="my-rank-card first" id="audMyRank">
+          <div class="mrc-kicker">🎉 내가 ${rank}등! 🏆 당첨!</div>
+          <div class="mrc-rank">🏅 내 등수: <b>${rank}등</b> <span>/ ${totalCand}명 중</span></div>
+          <div class="mrc-record">내 번호 #${me ? me.drawNumber : "?"}번으로 럭키 드로우 당첨! 🎱</div>
+        </div>`;
+      }
+      return `<div class="my-rank-card" id="audMyRank">
+        <div class="mrc-kicker">🎈 아쉽지만 이번엔 미당첨 (당첨자 ${winners.length}명)</div>
+        <div class="mrc-rank"><span>내 번호 #${me ? me.drawNumber : "?"}번 · 총 ${totalCand}명 중</span></div>
+        <div class="mrc-record">다음 추첨을 노려 보세요!</div>
+      </div>`;
+    }
+
+    const list = r.standings || [];
+    const total = list.length;
+    const row = list.find(function (x) { return x.clientId === clientId; });
+    if (!row) {
+      return `<div class="my-rank-card" id="audMyRank">
+        <div class="mrc-kicker">🏅 내 등수</div>
+        <div class="mrc-rank"><span>이번 라운드 순위 정보가 없어요</span></div>
+      </div>`;
+    }
+    const rank = row.rank;
+    const extra = row.extra || winnerExtraAud(row, key);
+    const isWinner = winners.some(function (w) { return w.clientId === clientId; });
+    let kicker;
+    if (r.winningTeam) {
+      kicker = rank === 1 ? "🥇 내가 1등!" : (rank === 2 ? "🥈 내가 2등!" : (rank === 3 ? "🥉 내가 3등!" : "🏅 내 등수"));
+    } else if (isWinner) {
+      kicker = rank === 1 ? "🎉 내가 1등! 🏆 당첨!" : `🎉 내가 ${rank}등! 🏆 당첨!`;
+    } else {
+      kicker = rank === 1 ? "🥇 내가 1등!" : (rank === 2 ? "🥈 내가 2등!" : (rank === 3 ? "🥉 내가 3등!" : "🎯 이번 라운드 내 기록"));
+    }
+    let teamLine = "";
+    if (r.winningTeam && me && me.team) {
+      const won = me.team === r.winningTeam;
+      teamLine = `<div class="mrc-team">${won ? "🏆" : "💪"} ${teamName(me.team)} ${won ? "우승!" : "아쉽게 2위"} · 우승 팀 ${teamName(r.winningTeam)}</div>`;
+    }
+    const cls = (isWinner && !r.winningTeam) || rank === 1 ? "first" : (rank <= 3 ? "top" : "");
+    return `<div class="my-rank-card ${cls}" id="audMyRank">
+      <div class="mrc-kicker">${kicker}</div>
+      <div class="mrc-rank">🏅 내 등수: <b>${rank}등</b> <span>/ ${total}명 중</span></div>
+      ${extra ? `<div class="mrc-record">${escapeHtml(extra)}</div>` : ""}
+      ${teamLine}
+    </div>`;
   }
 
   // ------------------------------------------------------------------ bind playing events

@@ -247,6 +247,12 @@ async def run_tests():
                     "host state should not carry cumulative scores after clicker")
         # reset controls
         await aud.wait_state(lambda s: s["phase"] == "ended", label="aud ended")
+        stg = aud.st["round"].get("standings")
+        assert_true(
+            isinstance(stg, list) and len(stg) == 1 and stg[0]["clientId"] == client_id
+            and stg[0]["rank"] == 1 and stg[0].get("count") == 3 and stg[0]["extra"] == "3회",
+            f"clicker public standings wrong: {stg}",
+        )
         r = await remote.rpc("game:winners:reset")
         assert_true(r["ok"], r)
         await host.wait_state(lambda s: s["drawnCount"] == 0, label="winners reset")
@@ -315,6 +321,13 @@ async def run_tests():
         hst = await host.wait_state(lambda s: s["activeGame"] == "reaction" and s["phase"] == "ended", timeout=4, label="reaction auto end")
         assert_true(hst["round"]["winners"][0]["clientId"] == client_id, "reaction winner wrong")
         assert_true(hst["round"]["stops"][client_id]["elapsed"] >= 3000, "reaction elapsed wrong")
+        ast = await aud.wait_state(lambda s: s["activeGame"] == "reaction" and s["phase"] == "ended", timeout=3, label="aud reaction ended")
+        rstg = ast["round"].get("standings") or []
+        assert_true(
+            len(rstg) == 1 and rstg[0]["clientId"] == client_id and rstg[0]["rank"] == 1
+            and rstg[0].get("elapsed", 0) >= 3.0 and "오차" in rstg[0]["extra"],
+            f"reaction standings wrong: {rstg}",
+        )
 
         # Balloon — configured 40s preset recorded
         await remote.rpc("game:select", game="balloon")
@@ -349,7 +362,9 @@ async def run_tests():
         assert_true(hst["round"]["endReason"] == "time", f"balloon time end reason wrong: {hst['round'].get('endReason')}")
         assert_true("5초" in hst["round"]["summary"] and hst["round"]["winners"][0]["clientId"] == client_id, f"balloon time summary/winner wrong: {hst['round'].get('summary')}")
         assert_true(hst["round"]["pressure"]["ALL"] < 100, "balloon time expiry should stop before 100%")
-        await aud.wait_state(lambda s: s["phase"] == "ended", label="aud balloon 5s ended")
+        ast = await aud.wait_state(lambda s: s["activeGame"] == "balloon" and s["phase"] == "ended", label="aud balloon 5s ended")
+        bstg = ast["round"].get("standings") or []
+        assert_true(len(bstg) == 1 and bstg[0]["clientId"] == client_id and bstg[0]["rank"] == 1 and bstg[0].get("pumps") == 2, f"balloon standings wrong: {bstg}")
 
         # Decibel — real dB + fallback tap, then Top 1 with one real player
         await remote.rpc("game:select", game="decibel")
@@ -366,6 +381,9 @@ async def run_tests():
         await remote.rpc("game:control", action="finish")
         hst = await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="decibel ended")
         assert_true(len(hst["round"]["winners"]) == 1 and abs(hst["round"]["winners"][0]["peakDb"] - 104.2) < 0.2 and "points" not in hst["round"]["winners"][0], f"decibel real winner wrong: {hst['round']['winners']}")
+        ast = await aud.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="aud decibel ended")
+        dstg = ast["round"].get("standings") or []
+        assert_true(len(dstg) == 1 and dstg[0]["clientId"] == client_id and dstg[0]["rank"] == 1 and abs(dstg[0].get("peakDb", 0) - 104.2) < 0.2 and "dB" in dstg[0]["extra"], f"decibel standings wrong: {dstg}")
         print("   OK: OX, 초성 auto-end, 눈감고 10초 guard, 풍선 40초/pop & 5초 time-expiry, 데시벨 104.2 dB peak")
 
         # ------------------------------------------------------------ 7. Demo mode
@@ -394,7 +412,24 @@ async def run_tests():
             if host.st and host.st["activeGame"] == game and host.st["phase"] == "playing":
                 rr = await remote.rpc("game:control", action="finish")
                 assert_true(rr.get("ok"), f"{game} finish failed: {rr}")
-            return await host.wait_state(lambda s: s["activeGame"] == game and s["phase"] == "ended", timeout=5, label=f"{game} ended")
+            hst = await host.wait_state(lambda s: s["activeGame"] == game and s["phase"] == "ended", timeout=5, label=f"{game} ended")
+            rd = hst["round"]
+            if game == "lucky":
+                assert_true(not rd.get("standings"), f"lucky should use winners instead of numeric standings: {rd.get('standings')}")
+                return hst
+            # Every participant (not just winners) gets an own-rank standing with a record.
+            stg = rd.get("standings")
+            assert_true(isinstance(stg, list) and len(stg) >= 2, f"{game} ended round missing standings: {list(rd.keys())}")
+            assert_true([x["rank"] for x in stg] == list(range(1, len(stg) + 1)), f"{game} standings ranks wrong: {[x['rank'] for x in stg]}")
+            assert_true(all(x.get("clientId") and x.get("name") and isinstance(x.get("extra"), str) and x["extra"] for x in stg),
+                        f"{game} standings rows incomplete: {stg}")
+            me_row = next((x for x in stg if x["clientId"] == client_id), None)
+            assert_true(me_row is not None, f"{game} standings missing real player: {stg}")
+            ast = await aud.wait_state(lambda s: s["activeGame"] == game and s["phase"] == "ended" and s["round"].get("standings"), timeout=3, label=f"aud {game} standings")
+            aud_row = next((x for x in ast["round"]["standings"] if x["clientId"] == client_id), None)
+            assert_true(aud_row is not None and aud_row["rank"] == me_row["rank"] and aud_row["extra"] == me_row["extra"],
+                        f"{game} public standings mismatch: host={me_row} aud={aud_row}")
+            return hst
 
         # 1 clicker
         await remote.rpc("game:select", game="clicker")

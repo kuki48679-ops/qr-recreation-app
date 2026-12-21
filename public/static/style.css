@@ -1339,3 +1339,141 @@ input:focus, select:focus, textarea:focus {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+/* ==========================================================================
+   🕹 ARCADE WALLPAPER — floating neon emoji backdrop on /host, /join, /remote
+   ========================================================================== */
+.arcade-bg {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
+  user-select: none; -webkit-user-select: none; contain: layout paint style;
+}
+.arcade-bg .ab-emoji {
+  position: absolute; display: inline-block; line-height: 1;
+  opacity: var(--ab-op, 0.12);
+  transform: rotate(var(--ab-rot, 0deg));
+  filter: drop-shadow(0 0 8px rgba(0, 240, 255, 0.6)) drop-shadow(0 0 16px rgba(255, 46, 147, 0.35));
+  animation: arcadeFloat var(--ab-dur, 9s) ease-in-out infinite alternate;
+  will-change: transform;
+}
+.arcade-bg .ab-emoji:nth-child(3n) { filter: drop-shadow(0 0 8px rgba(255, 214, 10, 0.6)) drop-shadow(0 0 16px rgba(255, 150, 0, 0.3)); }
+.arcade-bg .ab-emoji:nth-child(3n+1) { filter: drop-shadow(0 0 8px rgba(255, 46, 147, 0.6)) drop-shadow(0 0 16px rgba(0, 240, 255, 0.28)); }
+.arcade-bg .ab-emoji:nth-child(5n) { opacity: calc(var(--ab-op, 0.12) + 0.03); }
+.arcade-bg.arcade-bg-stage { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
+@keyframes arcadeFloat {
+  0% { transform: translate3d(0, 0, 0) rotate(var(--ab-rot, 0deg)); }
+  50% { transform: translate3d(7px, -12px, 0) rotate(calc(var(--ab-rot, 0deg) + 7deg)); }
+  100% { transform: translate3d(-6px, -22px, 0) rotate(calc(var(--ab-rot, 0deg) - 6deg)); }
+}
+.remote-pin-screen { position: relative; z-index: 2; }
+
+/* arcade marquee ticker (host header) + coin line (join/remote) */
+.arcade-ticker {
+  position: relative; z-index: 4; flex-shrink: 0; height: 24px; overflow: hidden;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.22);
+  background: linear-gradient(90deg, rgba(6, 10, 24, 0.94), rgba(22, 10, 40, 0.94), rgba(6, 10, 24, 0.94));
+}
+.arcade-ticker .at-track { display: flex; width: max-content; height: 100%; align-items: center; animation: arcadeTicker 34s linear infinite; }
+.arcade-ticker .at-half { display: inline-flex; align-items: center; gap: 26px; padding-right: 26px; font-family: var(--mono); font-size: 11px; font-weight: 900; letter-spacing: 0.22em; color: rgba(255, 232, 154, 0.88); text-shadow: 0 0 10px rgba(255, 214, 10, 0.45); white-space: nowrap; }
+.arcade-ticker .at-half span { flex-shrink: 0; }
+@keyframes arcadeTicker { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.host-body.stage-only .arcade-ticker { display: none; }
+.arcade-coinline { margin-top: 11px; text-align: center; font-family: var(--mono); font-size: 10px; font-weight: 900; letter-spacing: 0.2em; color: rgba(255, 232, 154, 0.74); text-shadow: 0 0 10px rgba(255, 214, 10, 0.35); animation: coinBlink 2.4s ease-in-out infinite alternate; }
+@keyframes coinBlink { from { opacity: 0.55; } to { opacity: 1; } }
+
+/* ==========================================================================
+   📱 AUDIENCE — own rank card at round end (내 등수 N등 / M명)
+   ========================================================================== */
+.my-rank-card {
+  margin: 10px 0 4px; padding: 14px 14px 13px; border-radius: 18px; text-align: center;
+  background: linear-gradient(160deg, rgba(0, 240, 255, 0.16), rgba(255, 46, 147, 0.12) 55%, rgba(10, 16, 38, 0.92));
+  border: 1.5px solid rgba(0, 240, 255, 0.45);
+  box-shadow: 0 0 22px rgba(0, 240, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  position: relative; z-index: 1;
+}
+.my-rank-card.first {
+  background: linear-gradient(160deg, rgba(255, 214, 10, 0.30), rgba(255, 138, 76, 0.18) 55%, rgba(255, 46, 147, 0.16));
+  border-color: rgba(255, 214, 10, 0.85);
+  box-shadow: 0 0 28px rgba(255, 214, 10, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  animation: rankGlow 1.8s ease-in-out infinite alternate;
+}
+.my-rank-card.top:not(.first) { border-color: rgba(255, 214, 10, 0.55); }
+.my-rank-card .mrc-kicker { font-family: var(--display); font-weight: 900; font-size: 17px; color: #fff3b0; letter-spacing: -0.01em; line-height: 1.25; }
+.my-rank-card.first .mrc-kicker { font-size: 20px; color: #fff6c2; text-shadow: 0 0 14px rgba(255, 214, 10, 0.55); }
+.my-rank-card .mrc-rank { margin-top: 5px; font-weight: 900; font-size: 15px; color: #eafcff; }
+.my-rank-card .mrc-rank b { font-family: var(--mono); font-size: 28px; color: var(--yellow); text-shadow: 0 0 14px rgba(255, 214, 10, 0.5); vertical-align: -3px; }
+.my-rank-card .mrc-rank span { font-size: 12px; color: var(--muted); font-weight: 800; }
+.my-rank-card .mrc-record { margin-top: 4px; font-family: var(--mono); font-size: 13px; font-weight: 800; color: #9ff3ff; }
+.my-rank-card .mrc-team { margin-top: 4px; font-size: 12px; font-weight: 800; color: #ffe89a; }
+@keyframes rankGlow {
+  from { box-shadow: 0 0 18px rgba(255, 214, 10, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+  to { box-shadow: 0 0 32px rgba(255, 214, 10, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+}
+.aud-result-title { font-size: 19px !important; margin: 2px 0 0 !important; }
+
+/* ==========================================================================
+   📱 AUDIENCE FULL-SCREEN GAME MODE (countdown / playing on /join)
+   Hides header/status card/chat dock and lets the controller fill 100dvh.
+   ========================================================================== */
+.aud-body.aud-game-mode { height: 100dvh; overflow: hidden; }
+.aud-body.aud-game-mode .aud-shell {
+  max-width: none; width: 100%; height: 100dvh; padding: 0;
+  display: flex; flex-direction: column;
+}
+.aud-body.aud-game-mode .aud-topbar,
+.aud-body.aud-game-mode .aud-status-card,
+.aud-body.aud-game-mode .aud-my-lotto,
+.aud-body.aud-game-mode .chat-dock { display: none !important; }
+.aud-body.aud-game-mode .aud-main { flex: 1 1 auto; min-height: 0; height: 100%; gap: 0; }
+.aud-body.aud-game-mode .controller-wrap { flex: 1 1 auto; min-height: 0; display: flex; }
+.aud-body.aud-game-mode .ctrl-card {
+  flex: 1 1 auto; min-height: 0; width: 100%; border-radius: 0; border: 0;
+  border-top: 2px solid rgba(255, 214, 10, 0.55);
+  padding: calc(10px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));
+  box-shadow: none; display: flex; flex-direction: column;
+  overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+}
+.aud-body.aud-game-mode .ctrl-card > * { flex-shrink: 0; min-width: 0; }
+.aud-body.aud-game-mode .ctrl-card .ctrl-head {
+  margin-bottom: 10px; padding-bottom: 8px;
+  border-bottom: 1px solid rgba(0, 240, 255, 0.22);
+}
+.aud-body.aud-game-mode .ctrl-card .ctrl-head h2 { font-size: 19px; }
+.aud-body.aud-game-mode .ctrl-card .ctrl-timer { font-size: 23px; }
+/* clicker */
+.aud-body.aud-game-mode #btnAudClick { flex: 1 1 auto; min-height: 180px !important; height: auto; margin: 4px 0 6px; font-size: clamp(32px, 11vw, 54px) !important; }
+/* ox */
+.aud-body.aud-game-mode .ox-buttons { flex: 1 1 auto; min-height: 200px; align-items: stretch; }
+.aud-body.aud-game-mode .ox-btn { min-height: 0; height: 100%; font-size: clamp(64px, 22vw, 120px); }
+.aud-body.aud-game-mode .ox-btn .ob-count { font-size: 15px; }
+/* chosung */
+.aud-body.aud-game-mode .chosung-prompt-big { font-size: clamp(56px, 19vw, 96px); margin-top: 10px; }
+.aud-body.aud-game-mode .chosung-form { margin-top: auto; padding-top: 12px; }
+.aud-body.aud-game-mode .chosung-form input { min-height: 56px; font-size: 20px; }
+.aud-body.aud-game-mode .chosung-form button { min-height: 56px; }
+/* balloon */
+.aud-body.aud-game-mode #btnAudPump { flex: 1 1 auto; min-height: 190px !important; height: auto; font-size: clamp(30px, 10vw, 46px) !important; }
+.aud-body.aud-game-mode .gauge-block { margin-bottom: 12px; }
+/* reaction */
+.aud-body.aud-game-mode .reaction-stopbtn { flex: 1 1 auto; min-height: 210px !important; height: auto; font-size: clamp(40px, 14vw, 64px); }
+/* stroop */
+.aud-body.aud-game-mode .stroop-word { font-size: clamp(64px, 22vw, 120px); padding: 4px 0 8px; }
+.aud-body.aud-game-mode .stroop-btn-grid { flex: 1 1 auto; min-height: 230px; grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.aud-body.aud-game-mode .stroop-color-btn { min-height: 0; height: 100%; font-size: 19px; }
+/* race */
+.aud-body.aud-game-mode .my-progress-big { margin-top: 18px; font-size: 56px; }
+/* dog */
+.aud-body.aud-game-mode .dog-mobile-emoji { font-size: 54px; }
+.aud-body.aud-game-mode #btnDogPump { flex: 1 1 auto; min-height: 110px !important; height: auto; }
+/* kart */
+.aud-body.aud-game-mode .kart-controls { flex: 1 1 auto; min-height: 120px; align-items: stretch; }
+.aud-body.aud-game-mode .kart-controls button { min-height: 0; height: 100%; }
+/* snowball */
+.aud-body.aud-game-mode .snow-mobile-field { flex: 1 1 auto; min-height: 150px; height: auto; }
+.aud-body.aud-game-mode #btnAudThrow { min-height: 96px !important; }
+/* bowling */
+.aud-body.aud-game-mode .bowl-mobile-lane { flex: 1 1 auto; min-height: 240px; height: auto; }
+/* decibel */
+.aud-body.aud-game-mode .decibel-peak-num { font-size: 72px; }
+.aud-body.aud-game-mode #btnDbTap { min-height: 96px !important; }
+/* lucky */
+.aud-body.aud-game-mode .aud-lotto-drum { width: 200px; height: 200px; }

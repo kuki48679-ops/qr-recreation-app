@@ -294,9 +294,75 @@
     }
   }
 
+  /* ------------------------------------------------------------------ arcade emoji wallpaper */
+  const ARCADE_BG_EMOJIS = ["🕹️", "👾", "🎮", "🪙", "⭐", "⚡", "🏆", "🎲"];
+  function mountArcadeBackdrop() {
+    if (typeof document === "undefined" || !document.body || document.getElementById("arcadeBg")) return;
+    const layer = document.createElement("div");
+    layer.id = "arcadeBg";
+    layer.className = "arcade-bg";
+    layer.setAttribute("aria-hidden", "true");
+    const cols = 9, rows = 7;
+    let seed = 20261221;
+    function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    let html = "";
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const emoji = ARCADE_BG_EMOJIS[Math.floor(rnd() * ARCADE_BG_EMOJIS.length)];
+        const x = ((c + 0.5 + (rnd() - 0.5) * 0.85) / cols) * 100;
+        const y = ((r + 0.5 + (rnd() - 0.5) * 0.85) / rows) * 100;
+        const size = 30 + Math.round(rnd() * 42);
+        const op = (0.12 + rnd() * 0.05).toFixed(2);
+        const delay = (rnd() * 9).toFixed(2);
+        const dur = (7 + rnd() * 7).toFixed(2);
+        const rot = Math.round((rnd() - 0.5) * 36);
+        html += `<span class="ab-emoji" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;font-size:${size}px;--ab-op:${op};--ab-rot:${rot}deg;--ab-dur:${dur}s;animation-delay:-${delay}s">${emoji}</span>`;
+      }
+    }
+    layer.innerHTML = html;
+    document.body.insertBefore(layer, document.body.firstChild);
+  }
+
+  // Extra arcade wallpaper layer inside the /host big stage (behind stage content, below QR/text).
+  function mountStageArcadeBackdrop() {
+    const stage = document.querySelector(".stage-wrap");
+    if (!stage || stage.querySelector(".arcade-bg-stage")) return;
+    const layer = document.createElement("div");
+    layer.className = "arcade-bg arcade-bg-stage";
+    layer.setAttribute("aria-hidden", "true");
+    const cols = 5, rows = 4;
+    let seed = 77123;
+    function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    let html = "";
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const emoji = ARCADE_BG_EMOJIS[Math.floor(rnd() * ARCADE_BG_EMOJIS.length)];
+        const x = ((c + 0.5 + (rnd() - 0.5) * 0.8) / cols) * 100;
+        const y = ((r + 0.5 + (rnd() - 0.5) * 0.8) / rows) * 100;
+        const size = 46 + Math.round(rnd() * 66);
+        const op = (0.10 + rnd() * 0.06).toFixed(2);
+        const delay = (rnd() * 9).toFixed(2);
+        const dur = (8 + rnd() * 8).toFixed(2);
+        const rot = Math.round((rnd() - 0.5) * 30);
+        html += `<span class="ab-emoji" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;font-size:${size}px;--ab-op:${op};--ab-rot:${rot}deg;--ab-dur:${dur}s;animation-delay:-${delay}s">${emoji}</span>`;
+      }
+    }
+    layer.innerHTML = html;
+    stage.insertBefore(layer, stage.firstChild);
+  }
+
+  function mountAllArcadeBackdrops() {
+    mountArcadeBackdrop();
+    mountStageArcadeBackdrop();
+  }
+
   window.QRRec = {
     TEAM_NAMES, GAMES, GAME_MAP, teamName, teamClass, escapeHtml, formatClock, formatSec, formatSecPrecise,
     normalizeNickname, getOrCreateClientId, joinUrl, qrUrl, pinDeckHtml, placementText,
     getTeamColors, toast, copyText, RT, LOTTO_COLORS, lottoColor, lottoBallHtml,
+    ARCADE_BG_EMOJIS, mountArcadeBackdrop, mountStageArcadeBackdrop, mountAllArcadeBackdrops,
   };
+
+  if (typeof document !== "undefined" && document.body) mountAllArcadeBackdrops();
+  else if (typeof document !== "undefined") document.addEventListener("DOMContentLoaded", mountAllArcadeBackdrops);
 })();

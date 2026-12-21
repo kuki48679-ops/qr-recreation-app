@@ -326,11 +326,19 @@ class Hub:
             "demoEnabled": self.demo_enabled,
         }
 
+    def state_round(self, now: int, host: bool) -> Optional[dict]:
+        rd = self.serialize_round(now, host=host)
+        if rd and not rd.get("preview") and self.phase == "ended" and self.round:
+            standings = self.round_standings(self.round)
+            if standings:
+                rd["standings"] = standings
+        return rd
+
     def host_state(self, now: Optional[int] = None) -> dict:
         now = now or now_ms()
         st = self.base_state(now)
         st["type"] = "host:state"
-        st["round"] = self.serialize_round(now, host=True)
+        st["round"] = self.state_round(now, host=True)
         st["winnersHistory"] = self.winners_history[-80:]
         st["boardMessages"] = self.board_messages[-60:]
         st["ui"] = dict(self.ui)
@@ -340,8 +348,194 @@ class Hub:
         now = now or now_ms()
         st = self.base_state(now)
         st["type"] = "public:state"
-        st["round"] = self.serialize_round(now, host=False)
+        st["round"] = self.state_round(now, host=False)
         return st
+
+    # ------------------------------------------------------------------ own-rank standings (ended rounds)
+    def round_standings(self, r: dict) -> list[dict]:
+        """Full ranking of every round participant with their record (for `내 등수` on /join).
+
+        Lucky draw has no ordered ranking (handled from `winners` on the client).
+        """
+        key = r.get("key")
+        if key == "lucky":
+            return []
+        players = self.players
+        active = [cid for cid in (r.get("active_ids") or []) if cid in players]
+
+        def pool(extra_keys) -> list[str]:
+            seen = []
+            for cid in list(active) + [cid for cid in (extra_keys or []) if cid in players]:
+                if cid not in seen and cid in players:
+                    seen.append(cid)
+            return seen
+
+        def make_row(cid: str, rank: int, extra: str, **fields) -> dict:
+            p = players[cid]
+            row = {"rank": rank, "clientId": cid, "name": p["name"], "team": p["team"], "extra": extra}
+            row.update(fields)
+            return row
+
+        def joined(cid: str) -> int:
+            return players[cid]["joined_at"]
+
+        try:
+            if key == "clicker":
+                counts = r.get("counts", {})
+                cids = pool(counts.keys())
+                cids.sort(key=lambda cid: (-counts.get(cid, 0), joined(cid), cid))
+                return [make_row(cid, i + 1, f"{counts.get(cid, 0)}회", count=counts.get(cid, 0)) for i, cid in enumerate(cids)]
+
+            if key == "ox":
+                answers = r.get("answers", {})
+                ans = r.get("answer")
+                cids = pool(answers.keys())
+                correct_ids = sorted(
+                    [cid for cid in cids if cid in answers and answers[cid].get("choice") == ans],
+                    key=lambda cid: (answers[cid].get("at", 10**18), cid),
+                )
+                wrong_ids = sorted(
+                    [cid for cid in cids if cid in answers and answers[cid].get("choice") != ans],
+                    key=lambda cid: (answers[cid].get("at", 10**18), cid),
+                )
+                none_ids = sorted([cid for cid in cids if cid not in answers], key=lambda cid: (joined(cid), cid))
+                rows = []
+                for i, cid in enumerate(correct_ids + wrong_ids + none_ids):
+                    if cid in correct_ids:
+                        ch = answers[cid].get("choice")
+                        order_no = correct_ids.index(cid) + 1
+                        rows.append(make_row(cid, i + 1, f"정답 · {ch} · {order_no}번째 정답", choice=ch, correct=True, order=order_no))
+                    elif cid in answers:
+                        ch = answers[cid].get("choice")
+                        rows.append(make_row(cid, i + 1, f"오답 · {ch}", choice=ch, correct=False))
+                    else:
+                        rows.append(make_row(cid, i + 1, "미응답", choice=None, correct=None))
+                return rows
+
+            if key == "chosung":
+                subs = r.get("submissions", {})
+                cids = pool(subs.keys())
+                correct_order = [cid for cid in r.get("correct_order", []) if cid in cids]
+                wrong_ids = sorted(
+                    [cid for cid in cids if cid in subs and not subs[cid].get("correct") and cid not in correct_order],
+                    key=lambda cid: (subs[cid].get("at", 10**18), cid),
+                )
+                none_ids = sorted([cid for cid in cids if cid not in subs], key=lambda cid: (joined(cid), cid))
+                rows = []
+                for i, cid in enumerate(correct_order + wrong_ids + none_ids):
+                    if cid in correct_order:
+                        order_no = correct_order.index(cid) + 1
+                        rows.append(make_row(cid, i + 1, f"정답 · {order_no}번째 정답", correct=True, order=order_no, submitted=True))
+                    elif cid in subs:
+                        rows.append(make_row(cid, i + 1, f"오답 · {str(subs[cid].get('text', ''))[:18]}", correct=False, submitted=True))
+                    else:
+                        rows.append(make_row(cid, i + 1, "미제출", correct=None, submitted=False))
+                return rows
+
+            if key == "balloon":
+                pumps = r.get("pumps", {})
+                cids = pool(pumps.keys())
+                cids.sort(key=lambda cid: (-pumps.get(cid, 0), joined(cid), cid))
+                return [make_row(cid, i + 1, f"{pumps.get(cid, 0)}펌프", pumps=pumps.get(cid, 0)) for i, cid in enumerate(cids)]
+
+            if key == "reaction":
+                stops = r.get("stops", {})
+                cids = pool(stops.keys())
+                stopped = sorted(
+                    [cid for cid in cids if cid in stops],
+                    key=lambda cid: (stops[cid]["diff"], stops[cid].get("at", 0), cid),
+                )
+                none_ids = sorted([cid for cid in cids if cid not in stops], key=lambda cid: (joined(cid), cid))
+                rows = []
+                for i, cid in enumerate(stopped + none_ids):
+                    if cid in stops:
+                        s = stops[cid]
+                        el = round(s["elapsed"] / 1000.0, 3)
+                        df = round(s["diff"] / 1000.0, 3)
+                        rows.append(make_row(cid, i + 1, f"{el:.2f}초 · 오차 {df:.3f}초", elapsed=el, diff=df))
+                    else:
+                        rows.append(make_row(cid, i + 1, "STOP 미입력", elapsed=None, diff=None))
+                return rows
+
+            if key == "stroop":
+                prog = r.get("progress", {})
+                cids = pool(prog.keys())
+                cids.sort(key=lambda cid: (
+                    0 if prog[cid]["finished"] else 1,
+                    prog[cid].get("finish_ms") or 10**18,
+                    -prog[cid]["progress"],
+                    prog[cid]["wrong"],
+                    joined(cid), cid,
+                ))
+                total = r.get("total", 0)
+                rows = []
+                for i, cid in enumerate(cids):
+                    s = prog[cid]
+                    if s["finished"]:
+                        sec = round((s.get("finish_ms") or 0) / 1000.0, 2)
+                        extra = f"{s['progress']}/{total} 완주 · {sec:.2f}초 · 오답 {s['wrong']}"
+                    else:
+                        extra = f"{s['progress']}/{total} · 오답 {s['wrong']}"
+                    rows.append(make_row(cid, i + 1, extra, progress=s["progress"], wrong=s["wrong"], finished=s["finished"], finishMs=s.get("finish_ms")))
+                return rows
+
+            if key == "race":
+                racers = [rc for rc in r.get("racers", []) if rc.get("client_id") in players]
+                racers.sort(key=lambda rc: (rc.get("finish_time", 10**18), rc["client_id"]))
+                rows = []
+                for i, rc in enumerate(racers):
+                    ft = rc.get("finish_time") or 0
+                    rows.append(make_row(rc["client_id"], i + 1, f"결승선 {ft / 1000.0:.2f}초", finishTime=round(ft / 1000.0, 2)))
+                return rows
+
+            if key == "dog":
+                levels = r.get("levels", {})
+                cids = pool(levels.keys())
+                cids.sort(key=lambda cid: (-levels.get(cid, 0.0), joined(cid), cid))
+                return [make_row(cid, i + 1, f"{round(levels.get(cid, 0.0), 1)}/100", level=round(levels.get(cid, 0.0), 1)) for i, cid in enumerate(cids)]
+
+            if key == "kart":
+                pls = r.get("players", {})
+                cids = [cid for cid in pool(pls.keys()) if cid in pls]
+                cids.sort(key=lambda cid: (
+                    0 if pls[cid]["finished"] else 1,
+                    pls[cid].get("finish_time") or 10**18,
+                    -pls[cid]["progress"],
+                    joined(cid), cid,
+                ))
+                rows = []
+                for i, cid in enumerate(cids):
+                    ps = pls[cid]
+                    prog = round(ps["progress"], 1)
+                    rows.append(make_row(cid, i + 1, f"{prog}% · 부스터 {ps.get('boosts', 0)}회", progress=prog, boosts=ps.get("boosts", 0), finished=ps["finished"]))
+                return rows
+
+            if key == "snowball":
+                scores = r.get("scores", {})
+                throws = r.get("throws", {})
+                cids = pool(scores.keys())
+                cids.sort(key=lambda cid: (-scores.get(cid, 0), throws.get(cid, 0), joined(cid), cid))
+                return [make_row(cid, i + 1, f"{scores.get(cid, 0)}점 · {throws.get(cid, 0)}회 던짐", score=scores.get(cid, 0), throws=throws.get(cid, 0)) for i, cid in enumerate(cids)]
+
+            if key == "bowling":
+                pls = r.get("players", {})
+                cids = [cid for cid in pool(pls.keys()) if cid in pls]
+                cids.sort(key=lambda cid: (-pls[cid]["total"], 0 if pls[cid]["done"] else 1, joined(cid), cid))
+                rows = []
+                for i, cid in enumerate(cids):
+                    ps = pls[cid]
+                    frames = ps["frame"] if ps["done"] else min(3, ps.get("frame", 0) + 1)
+                    rows.append(make_row(cid, i + 1, f"{ps['total']}핀 · {frames}/3프레임", total=ps["total"], frames=frames))
+                return rows
+
+            if key == "decibel":
+                peaks = r.get("peaks", {})
+                cids = pool(peaks.keys())
+                cids.sort(key=lambda cid: (-peaks.get(cid, 0.0), joined(cid), cid))
+                return [make_row(cid, i + 1, f"{round(peaks.get(cid, 0.0), 1):.1f} dB", peakDb=round(peaks.get(cid, 0.0), 1)) for i, cid in enumerate(cids)]
+        except Exception:
+            return []
+        return []
 
     async def broadcast_now(self) -> None:
         now = now_ms()
