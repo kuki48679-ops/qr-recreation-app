@@ -24,12 +24,18 @@ ROOT = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("TEST_PORT", "8791"))
 BASE = f"http://127.0.0.1:{PORT}"
 WS_BASE = f"ws://127.0.0.1:{PORT}/ws"
+# 🔤 초성 10문제 자동 진행 전용 두 번째 테스트 서버 (짧은 자동 넘김 지연으로 10문제 완주를 빠르게 검증)
+PORT2 = int(os.environ.get("TEST_PORT2", "8792"))
+BASE2 = f"http://127.0.0.1:{PORT2}"
+WS_BASE2 = f"ws://127.0.0.1:{PORT2}/ws"
+E2E_PART = os.environ.get("E2E_PART", "all").strip().lower()  # all | main | chosung_auto
 
 
 class WSClient:
-    def __init__(self, role: str, pin: str | None = None):
+    def __init__(self, role: str, pin: str | None = None, ws_base: str | None = None):
         self.role = role
         self.pin = pin
+        self.ws_base = ws_base or WS_BASE
         self.st: dict | None = None
         self.history: list[dict] = []
         self.events: list[dict] = []
@@ -39,7 +45,7 @@ class WSClient:
         self.task = None
 
     async def __aenter__(self):
-        url = f"{WS_BASE}?role={self.role}"
+        url = f"{self.ws_base}?role={self.role}"
         if self.pin is not None:
             url += f"&pin={self.pin}"
         self.ws = await websockets.connect(url, max_size=8 * 1024 * 1024, ping_interval=None)
@@ -104,7 +110,11 @@ class WSClient:
             await asyncio.sleep(0.035)
         phase = last.get("phase") if last else None
         game = last.get("activeGame") if last else None
-        raise AssertionError(f"state wait timed out ({label}) phase={phase} game={game}")
+        rd = (last or {}).get("round") or {}
+        raise AssertionError(
+            f"state wait timed out ({label}) phase={phase} game={game} deckPos={rd.get('deckPos')} "
+            f"deckTotal={rd.get('deckTotal')} revealed={rd.get('revealed')} setComplete={rd.get('setComplete')}"
+        )
 
     async def wait_event(self, pred, timeout: float = 6.0, label: str = "") -> dict:
         end = time.monotonic() + timeout
@@ -980,9 +990,8 @@ async def run_tests():
         rd = hst["round"]
         assert_true(rd["autoNext"] is False and rd["hasNext"] is True and rd["nextPos"] == 2 and rd["setComplete"] is False,
                     f"manual OX r1 meta wrong: autoNext={rd.get('autoNext')} hasNext={rd.get('hasNext')} nextPos={rd.get('nextPos')} setComplete={rd.get('setComplete')}")
-        # 진행 중(정답 공개 전)에는 다음 문제로 넘길 수 없음
-        r = await remote.rpc("ox:next")
-        assert_true(not r["ok"] and "정답" in r.get("message", ""), f"ox:next during playing should be rejected: {r}")
+        # 진행 중(정답 공개 전)에도 ⏭ 다음 문제(ox:next)는 강제 넘김으로 동작합니다
+        # (여기서는 수동 모드 ended 흐름을 이어서 확인하기 위해 진행 중 강제 넘김은 아래 12b 섹션에서 검증)
         await aud.rpc("game:action", action={"type": "choice", "choice": "O"})
         await remote.rpc("game:control", action="finish")
         hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="ox manual r1 ended")
@@ -1191,6 +1200,93 @@ async def run_tests():
             print("   OK: timeout auto-reveal ( Seoul→ㅅㅇ ), game:winners:reset also clears chosung points")
         await host.wait_state(lambda s: s["connectedCount"] == 1, timeout=2, label="cs extras disconnected")
 
+        # ------------------------------------------------------------ 12b. ⏭ 초성·OX 강제 넘김(안전 버튼) — playing / ended(5초 대기 중) / autoNext OFF / 마지막 문제
+        print("12b) ⏭ Chosung·OX manual force-next (playing / 5s auto-next wait / autoNext OFF / last question) ...")
+        await remote.rpc("game:select", game="chosung")
+        await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", label="cs force idle")
+        await aud.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", label="aud cs force idle")
+        r = await remote.rpc("chosung:set_auto_next", enabled=True)
+        assert_true(r["ok"] and r.get("chosungAutoNext") is True, f"cs force autoNext ON failed: {r}")
+        await remote.rpc("chosung:reset_points")
+        await host.wait_state(lambda s: s.get("chosungAutoNext") is True and s.get("chosungRoundsPlayed") == 0, timeout=2, label="cs force base state")
+        cs_deck4 = [
+            {"answer": "사과", "chosung": "ㅅㄱ", "hint": "빨간 과일", "level": "하"},
+            {"answer": "바나나", "chosung": "ㅂㄴㄴ", "hint": "노란 과일", "level": "하"},
+            {"answer": "포도", "chosung": "ㅍㄷ", "hint": "보라색 과일", "level": "중"},
+            {"answer": "수박", "chosung": "ㅅㅂ", "hint": "여름 과일", "level": "중"},
+        ]
+        cs4_cfg = {"answer": cs_deck4[0]["answer"], "chosung": cs_deck4[0]["chosung"], "hint": cs_deck4[0]["hint"],
+                   "category": "🍎 과일·채소", "level": cs_deck4[0]["level"],
+                   "deckPos": 1, "deckTotal": 4, "deck": cs_deck4, "duration": 20}
+        r = await remote.rpc("game:start", game="chosung", config=cs4_cfg)
+        assert_true(r["ok"], r)
+        await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="cs force Q1 playing")
+        r = await aud.rpc("game:action", action={"type": "submit", "text": "사과"})
+        assert_true(r["ok"] and r.get("points") == 150, f"cs force Q1 submit failed: {r}")
+        # (1) 진행 중(정답 공개 전) 강제 넘김 → 현재 문제를 공개·채점 후 2/4 즉시 시작(카운트다운 생략)
+        mark = len(host.history)
+        r = await remote.rpc("chosung:next")
+        assert_true(r["ok"] and r.get("deckPos") == 2 and r.get("forced") is True, f"chosung:next during playing failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=2, label="cs force Q2 playing")
+        cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "chosung" and e["phase"] == "countdown" and e.get("deckPos") == 2]
+        assert_true(not cd_entries, f"force-next 2nd question must skip countdown: {cd_entries}")
+        assert_true(hst["chosungPoints"].get(client_id) == 150 and hst["chosungRoundsPlayed"] == 1,
+                    f"force-next during playing should reveal+award previous question: pts={hst.get('chosungPoints')} rounds={hst.get('chosungRoundsPlayed')}")
+        assert_true(hst["round"]["autoNext"] is True and hst["round"]["hasNext"] is True and hst["round"]["nextPos"] == 3,
+                    f"force-next Q2 meta wrong: autoNext={hst['round'].get('autoNext')} hasNext={hst['round'].get('hasNext')} nextPos={hst['round'].get('nextPos')}")
+        # (2) 공개 직후 5초 자동 넘김 대기 중 강제 넘김 → 타이머를 취소하고 1.5초 안에 3/4 시작
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 2 and s["round"].get("autoNextAt"), timeout=3, label="cs force Q2 ended w/ autoNextAt")
+        remain_ms = hst["round"]["autoNextAt"] - hst["serverTime"]
+        assert_true(remain_ms > 3500, f"auto-next wait should still be pending ~5s: {remain_ms}ms")
+        t0 = time.monotonic()
+        r = await host.rpc("chosung:next")
+        assert_true(r["ok"] and r.get("deckPos") == 3 and r.get("forced") is False, f"chosung:next during auto-next wait failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, timeout=2, label="cs force Q3 playing")
+        waited = time.monotonic() - t0
+        assert_true(waited < 1.5, f"force-next during auto-next wait should skip the 5s wait: waited={waited:.2f}s")
+        # (3) 자동 다음 문제 OFF(수동 모드) ended → 강제 넘김 4/4
+        r = await remote.rpc("chosung:set_auto_next", enabled=False)
+        assert_true(r["ok"] and r.get("chosungAutoNext") is False, f"cs force autoNext OFF failed: {r}")
+        await remote.rpc("game:control", action="finish")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 3, timeout=3, label="cs force Q3 ended manual")
+        assert_true(not hst["round"].get("autoNextAt"), "autoNext OFF should not schedule an auto-next timer")
+        r = await host.rpc("chosung:next")
+        assert_true(r["ok"] and r.get("deckPos") == 4 and r.get("deckTotal") == 4, f"chosung:next manual mode failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 4, timeout=2, label="cs force Q4 playing")
+        assert_true(hst["round"]["hasNext"] is False, "4/4 should be the last question")
+        # (4) 마지막 문제(4/4) 진행 중 강제 넘김 → 마지막 문제를 공개하고 세트 완료
+        r = await remote.rpc("chosung:next")
+        assert_true(not r["ok"] and r.get("setComplete") is True and r.get("revealedLast") is True, f"force-next on last question while playing wrong: {r}")
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("setComplete") is True, timeout=2, label="cs force setComplete")
+        assert_true(hst["round"]["revealed"] is True and "4문제 세트 완료" in hst["round"]["summary"], f"force-next last question should reveal & complete: {hst['round'].get('summary')}")
+        r = await remote.rpc("chosung:set_auto_next", enabled=True)
+        assert_true(r["ok"] and r.get("chosungAutoNext") is True, f"cs force autoNext ON restore failed: {r}")
+        # (5) OX 도 같은 헬퍼 — 진행 중 ox:next → 현재 문제 공개 후 2/2 즉시 시작
+        await remote.rpc("game:select", game="ox")
+        await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "idle", label="ox force idle")
+        ox_deck2 = [
+            {"q": "OX 강제 넘김 1번 문제", "answer": "O", "explain": "1번 해설", "level": "하"},
+            {"q": "OX 강제 넘김 2번 문제", "answer": "X", "explain": "2번 해설", "level": "중"},
+        ]
+        r = await host.rpc("game:start", game="ox", config={"question": ox_deck2[0]["q"], "answer": "O", "explain": "1번 해설", "level": "하",
+                                                             "deckPos": 1, "deckTotal": 2, "deck": ox_deck2, "duration": 20})
+        assert_true(r["ok"], r)
+        await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 1, timeout=6, label="ox force Q1 playing")
+        mark = len(host.history)
+        r = await host.rpc("ox:next")
+        assert_true(r["ok"] and r.get("deckPos") == 2 and r.get("forced") is True, f"ox:next during playing failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=2, label="ox force Q2 playing")
+        cd_entries = [e for e in host.history[mark:] if e["activeGame"] == "ox" and e["phase"] == "countdown" and e.get("deckPos") == 2]
+        assert_true(not cd_entries, f"ox force-next 2nd question must skip countdown: {cd_entries}")
+        assert_true(hst["oxRoundsPlayed"] == 1, f"ox force-next should have revealed previous question: rounds={hst.get('oxRoundsPlayed')}")
+        await remote.rpc("game:control", action="finish")
+        await host.wait_state(lambda s: s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=3, label="ox force Q2 ended")
+        print("   OK: ⏭ 초성 강제 넘김 — 진행 중(공개+채점 후 즉시) · 5초 자동 넘김 대기 중 즉시 취소 · 수동 모드 · 마지막 문제 공개/세트 완료 · OX 동일 동작")
+        # 복구: 초성으로 돌려 두고 13번 섹션 진행
+        await remote.rpc("game:select", game="chosung")
+        await host.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", label="cs restore idle")
+
         # ------------------------------------------------------------ 13. 1~5등 결과 (럭키 드로우 제외) · 럭키 드로우만 당첨 인원/제외
         print("13) Top-5 results for non-lucky games · lucky draw keeps winnerCount/excludeWinners ...")
         r = await remote.rpc("room:config", winnerCount=1, excludeWinners=False)
@@ -1259,43 +1355,254 @@ async def run_tests():
         await remote.rpc("room:config", winnerCount=1, excludeWinners=False)
         await host.wait_state(lambda s: s["connectedCount"] == 1, timeout=2, label="top5 extras disconnected")
 
-    print("\n🎉 ALL E2E TESTS PASSED")
+    print("\n✅ MAIN E2E SECTIONS PASSED")
 
 
-async def main():
-    print(f"Starting test server on {BASE} ...")
+async def run_chosung_auto_tests():
+    """🔤 초성 10문제 세트 자동 다음 문제 전체 흐름 — 짧은 지연의 별도 테스트 서버에서 빠르게 검증.
+
+    - 호스트 설정(host:start) / 리모트 설정(remote:start) 각각 10문제 자동 완주 (조기 공개·타이머 공개·수동 공개 혼합)
+    - 🤖 시연 참가자 6명 + 초성 2문제 덱: 수동 조작 없이 자동 공개 → 자동 다음 문제 → 세트 완료 (라이브 멈춤 원인 회귀 방지)
+    - 빈 덱(단일 문제) 시작: 멈추지 않고 정상 종료 + chosung:next는 "단일 문제" 명확한 안내
+    """
+    print("14) 🔤 Chosung 10-question auto-next full flow (host config / remote config / demo bots / empty deck) ...")
+    env = dict(os.environ)
+    env["QRREC_AUTO_NEXT_DELAY_MS"] = "200"
+    env["QRREC_COUNTDOWN_MS"] = "400"
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(PORT), "--log-level", "warning"],
-        cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(PORT2), "--log-level", "warning"],
+        cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
     )
     try:
         started = False
         for _ in range(80):
             await asyncio.sleep(0.15)
             try:
-                with urllib.request.urlopen(BASE + "/api/health", timeout=1) as resp:
+                with urllib.request.urlopen(BASE2 + "/api/health", timeout=1) as resp:
                     if resp.status == 200:
+                        health2 = json.loads(resp.read())
+                        assert_true(health2.get("autoNextDelayMs") == 200, f"chosung test server autoNextDelayMs env not applied: {health2}")
                         started = True
                         break
+            except AssertionError:
+                raise
             except Exception:
                 pass
         if not started:
-            raise RuntimeError("server did not start in time")
-        await run_tests()
+            raise RuntimeError("chosung auto-next test server did not start in time")
+
+        deck10 = [
+            {"answer": a, "chosung": c, "hint": h, "level": l}
+            for a, c, h, l in [
+                ("사자", "ㅅㅈ", "백수의 왕", "하"), ("호랑이", "ㅎㄹㅇ", "산속의 맹수", "중"),
+                ("토끼", "ㅌㄲ", "긴 귀", "하"), ("기린", "ㄱㄹ", "긴 목", "하"),
+                ("펭귄", "ㅍㄱ", "남극의 새", "중"), ("다람쥐", "ㄷㄹㅈ", "도토리", "중"),
+                ("고슴도치", "ㄱㅅㄷㅊ", "등에 가시", "상"), ("카멜레온", "ㅋㅁㄹㅇ", "색깔 변화", "상"),
+                ("플라밍고", "ㅍㄹㅁㄱ", "분홍색 새", "상"), ("불가사리", "ㅂㄱㅅㄹ", "별 모양", "상"),
+            ]
+        ]
+
+        async def run_flow(label: str, starter_role: str, endings: list[str]):
+            cid = "csauto-" + uuid.uuid4().hex[:8]
+            async with WSClient("audience", ws_base=WS_BASE2) as aud2, WSClient("host", ws_base=WS_BASE2) as host2, \
+                    WSClient("remote", "1234", ws_base=WS_BASE2) as remote2:
+                r = await aud2.rpc("player:join", clientId=cid, nickname="자동진행", team="auto")
+                assert_true(r["ok"], f"{label} join failed: {r}")
+                await host2.wait_state(lambda s: s["connectedCount"] == 1, timeout=3, label=f"{label} player")
+                await remote2.rpc("game:select", game="chosung")
+                await host2.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", timeout=3, label=f"{label} idle")
+                await remote2.rpc("chosung:reset_points")
+                r = await remote2.rpc("chosung:set_auto_next", enabled=True)
+                assert_true(r["ok"] and r.get("chosungAutoNext") is True, f"{label} autoNext ON failed: {r}")
+                await host2.wait_state(lambda s: s.get("chosungAutoNext") is True and s.get("chosungRoundsPlayed") == 0, timeout=2, label=f"{label} base")
+                starter = host2 if starter_role == "host" else remote2
+                cfg0 = {"answer": deck10[0]["answer"], "chosung": deck10[0]["chosung"], "hint": deck10[0]["hint"],
+                        "category": "🐾 동물", "level": deck10[0]["level"],
+                        "deckPos": 1, "deckTotal": 10, "deck": deck10, "duration": 3}
+                r = await starter.rpc("game:start", game="chosung", config=cfg0)
+                assert_true(r["ok"], f"{label} start failed: {r}")
+                hst = await host2.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "countdown" and s["round"].get("deckPos") == 1,
+                                             timeout=3, label=f"{label} Q1 countdown")
+                assert_true(0 < hst["countdownEndsAt"] - hst["serverTime"] <= 3000, f"{label} Q1 countdown unreasonable")
+                hst = await host2.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 1,
+                                             timeout=5, label=f"{label} Q1 playing")
+                mark = len(host2.history)
+                for qi in range(1, 11):
+                    kind = endings[qi - 1]
+                    hst = await host2.wait_state(lambda s, q=qi: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == q,
+                                                 timeout=6, label=f"{label} Q{qi} playing")
+                    rd = hst["round"]
+                    assert_true(rd["deckTotal"] == 10 and rd["autoNext"] is True and rd["setComplete"] is False,
+                                f"{label} Q{qi} meta wrong: total={rd.get('deckTotal')} autoNext={rd.get('autoNext')} setComplete={rd.get('setComplete')}")
+                    assert_true(rd["answer"] == deck10[qi - 1]["answer"] and rd["chosung"] == deck10[qi - 1]["chosung"] and rd["level"] == deck10[qi - 1]["level"],
+                                f"{label} Q{qi} question mismatch: {rd.get('answer')} {rd.get('chosung')} {rd.get('level')}")
+                    if qi > 1:
+                        cd_entries = [e for e in host2.history[mark:] if e["activeGame"] == "chosung" and e["phase"] == "countdown" and e.get("deckPos") == qi]
+                        assert_true(not cd_entries, f"{label} auto-next Q{qi} must skip countdown: {cd_entries}")
+                        assert_true(0 <= hst["serverTime"] - rd["startedAt"] < 1200,
+                                    f"{label} Q{qi} should start right after auto-next: lag={hst['serverTime'] - rd['startedAt']}ms")
+                    if kind == "early":
+                        r = await aud2.rpc("game:action", action={"type": "submit", "text": rd["answer"]})
+                        assert_true(r["ok"], f"{label} Q{qi} submit failed: {r}")
+                        hst = await host2.wait_state(lambda s, q=qi: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == q,
+                                                     timeout=4, label=f"{label} Q{qi} early reveal (all submitted)")
+                        assert_true(hst["round"]["revealed"] is True and hst["round"]["correctCount"] == 1,
+                                    f"{label} Q{qi} early reveal wrong: {hst['round'].get('correctCount')}")
+                    elif kind == "timer":
+                        hst = await host2.wait_state(lambda s, q=qi: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == q,
+                                                     timeout=8, label=f"{label} Q{qi} timer reveal")
+                        assert_true(hst["round"]["revealed"] is True and hst["round"]["submittedCount"] == 0,
+                                    f"{label} Q{qi} timer reveal wrong: submitted={hst['round'].get('submittedCount')}")
+                    elif kind == "manual":
+                        await asyncio.sleep(0.12)
+                        r = await remote2.rpc("game:control", action="finish")
+                        assert_true(r["ok"], f"{label} Q{qi} manual finish failed: {r}")
+                        hst = await host2.wait_state(lambda s, q=qi: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == q,
+                                                     timeout=3, label=f"{label} Q{qi} manual reveal")
+                        assert_true(hst["round"]["revealed"] is True, f"{label} Q{qi} manual reveal missing")
+                    else:
+                        raise AssertionError(f"unknown ending kind {kind}")
+                    rd = hst["round"]
+                    if qi < 10:
+                        assert_true(rd["hasNext"] is True and rd["nextPos"] == qi + 1 and rd["setComplete"] is False and rd.get("autoNextAt"),
+                                    f"{label} Q{qi} should schedule auto-next: hasNext={rd.get('hasNext')} nextPos={rd.get('nextPos')} setComplete={rd.get('setComplete')} autoNextAt={rd.get('autoNextAt')}")
+                        nxt = await host2.wait_state(lambda s, q=qi + 1: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == q,
+                                                     timeout=5, label=f"{label} auto-next Q{qi + 1}")
+                        assert_true(nxt["round"]["revealed"] is False, f"{label} auto-next Q{qi + 1} should start unrevealed")
+                    else:
+                        assert_true(rd["setComplete"] is True and rd["hasNext"] is False and not rd.get("autoNextAt"),
+                                    f"{label} Q10 should setComplete without auto-next: setComplete={rd.get('setComplete')} hasNext={rd.get('hasNext')} autoNextAt={rd.get('autoNextAt')}")
+                        assert_true("10문제 세트 완료" in rd["summary"] and "초성 최종 1~5등" in rd["summary"],
+                                    f"{label} final summary missing: {rd.get('summary')}")
+                        assert_true(hst["chosungRoundsPlayed"] == 10, f"{label} rounds played should be 10: {hst.get('chosungRoundsPlayed')}")
+                await asyncio.sleep(0.5)
+                assert_true(host2.st["phase"] == "ended" and host2.st["round"].get("deckPos") == 10,
+                            f"{label} should stay ended at 10/10: {host2.st['phase']} {host2.st['round'].get('deckPos')}")
+            print(f"   OK: {label} — 10문제 자동 완주 (early {endings.count('early')} · timer {endings.count('timer')} · manual {endings.count('manual')}) → 10/10 setComplete, 멈춤 없음")
+
+        await run_flow("호스트 설정(host:start)", "host",
+                       ["early", "timer", "manual", "early", "early", "manual", "early", "timer", "early", "early"])
+        await run_flow("리모트 설정(remote:start)", "remote",
+                       ["early", "early", "manual", "early", "timer", "early", "early", "early", "early", "early"])
+
+        # 🤖 시연 참가자 6명 + 초성 2문제 덱: 수동 조작 없이 자동 공개 → 자동 다음 문제 → 세트 완료
+        async with WSClient("host", ws_base=WS_BASE2) as host3, WSClient("remote", "1234", ws_base=WS_BASE2) as remote3:
+            await remote3.rpc("game:select", game="chosung")
+            await host3.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", timeout=3, label="demo cs idle")
+            await remote3.rpc("chosung:reset_points")
+            r = await remote3.rpc("chosung:set_auto_next", enabled=True)
+            assert_true(r["ok"] and r.get("chosungAutoNext") is True, f"demo cs autoNext ON failed: {r}")
+            r = await remote3.rpc("demo:set", enabled=True)
+            assert_true(r["ok"] and r.get("demoEnabled"), f"demo enable failed: {r}")
+            await host3.wait_state(lambda s: s["demoEnabled"] and sum(1 for p in s["players"] if p.get("demo")) == 6, timeout=4, label="demo cs 6 bots")
+            demo_deck = [
+                {"answer": "사자", "chosung": "ㅅㅈ", "hint": "백수의 왕", "level": "하"},
+                {"answer": "호랑이", "chosung": "ㅎㄹㅇ", "hint": "산속의 맹수", "level": "중"},
+            ]
+            t0 = time.monotonic()
+            r = await remote3.rpc("game:start", game="chosung", config={"answer": "사자", "chosung": "ㅅㅈ", "hint": "백수의 왕",
+                                                                        "category": "🐾 동물", "level": "하",
+                                                                        "deckPos": 1, "deckTotal": 2, "deck": demo_deck, "duration": 15})
+            assert_true(r["ok"], r)
+            hst = await host3.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == 1,
+                                         timeout=12, label="demo cs Q1 auto ended (no manual finish)")
+            assert_true(time.monotonic() - t0 < 11.0, f"demo chosung Q1 should auto-reveal without manual finish: {time.monotonic() - t0:.1f}s")
+            assert_true(hst["round"]["revealed"] is True and hst["round"]["submittedCount"] == 6,
+                        f"demo cs Q1 reveal wrong: submitted={hst['round'].get('submittedCount')} revealed={hst['round'].get('revealed')}")
+            assert_true(hst["round"].get("autoNextAt") and hst["round"]["hasNext"] is True, "demo cs Q1 should schedule auto-next")
+            hst = await host3.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing" and s["round"].get("deckPos") == 2,
+                                         timeout=5, label="demo cs Q2 auto started")
+            assert_true(0 <= hst["serverTime"] - hst["round"]["startedAt"] < 1000,
+                        f"demo cs Q2 should start right away: lag={hst['serverTime'] - hst['round']['startedAt']}")
+            hst = await host3.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "ended" and s["round"].get("deckPos") == 2,
+                                         timeout=12, label="demo cs Q2 auto ended")
+            assert_true(hst["round"].get("setComplete") is True and "2문제 세트 완료" in hst["round"]["summary"],
+                        f"demo cs should complete 2-question set: {hst['round'].get('summary')}")
+            assert_true(any(v > 0 for k, v in (hst.get("chosungPoints") or {}).items() if str(k).startswith("demo-")),
+                        f"demo bots should earn chosung points: {hst.get('chosungPoints')}")
+            await remote3.rpc("demo:set", enabled=False)
+            await host3.wait_state(lambda s: not s["demoEnabled"], timeout=3, label="demo cs off")
+            print(f"   OK: 🤖 시연 참가자 초성 2문제 자동 진행 — 수동 조작 없이 자동 공개→자동 다음 문제→2/2 세트 완료 ({time.monotonic() - t0:.1f}s)")
+
+        # 빈 덱(단일 문제)으로 시작해도 멈추지 않고 명확히 안내
+        async with WSClient("host", ws_base=WS_BASE2) as host4, WSClient("remote", "1234", ws_base=WS_BASE2) as remote4, \
+                WSClient("audience", ws_base=WS_BASE2) as aud4:
+            r = await aud4.rpc("player:join", clientId="csnod-" + uuid.uuid4().hex[:6], nickname="빈덱", team="auto")
+            assert_true(r["ok"], r)
+            await host4.wait_state(lambda s: s["connectedCount"] == 1, timeout=3, label="empty deck player")
+            await remote4.rpc("game:select", game="chosung")
+            await host4.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "idle", timeout=3, label="empty deck idle")
+            r = await remote4.rpc("game:start", game="chosung", config={"chosung": "ㅅㅇ", "hint": "수도", "answer": "서울",
+                                                                        "deck": [], "deckTotal": 0, "duration": 5})
+            assert_true(r["ok"], r)
+            hst = await host4.wait_state(lambda s: s["activeGame"] == "chosung" and s["phase"] == "playing", timeout=4, label="empty deck playing")
+            assert_true(hst["round"]["deckTotal"] == 0 and hst["round"]["autoNext"] is False and hst["round"]["hasNext"] is False,
+                        f"empty deck meta wrong: total={hst['round'].get('deckTotal')} autoNext={hst['round'].get('autoNext')} hasNext={hst['round'].get('hasNext')}")
+            r = await aud4.rpc("game:action", action={"type": "submit", "text": "서울"})
+            assert_true(r["ok"], r)
+            hst = await host4.wait_state(lambda s: s["phase"] == "ended", timeout=4, label="empty deck early ended")
+            assert_true(hst["round"]["revealed"] is True and hst["round"].get("setComplete") is False,
+                        f"empty deck single question ended wrong: {hst['round'].get('setComplete')}")
+            r = await host4.rpc("chosung:next")
+            assert_true(not r["ok"] and r.get("setComplete") is False and "단일 문제" in r.get("message", ""),
+                        f"empty deck chosung:next should clearly report no next question: {r}")
+            assert_true(host4.st["phase"] == "ended", "empty deck should not hang or restart")
+            print("   OK: 빈 덱(단일 문제) 시작 — 정상 공개·종료 + chosung:next는 '단일 문제' 명확한 안내 (멈춤 없음)")
+        print("   OK: 초성 10문제 자동 다음 문제 · 강제 넘김 · 시연 참가자 · 빈 덱 검증 완료")
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=6)
         except Exception:
             proc.kill()
-        log = ""
         if proc.stdout:
             try:
-                log = proc.stdout.read()
+                log2 = proc.stdout.read()
             except Exception:
-                pass
-        if log and ("Traceback" in log or "ERROR" in log):
-            print("--- server log tail ---\n" + log[-5000:])
+                log2 = ""
+            if log2 and ("Traceback" in log2 or "ERROR" in log2):
+                print("--- chosung auto server log tail ---\n" + log2[-4000:])
+
+
+async def main():
+    part = E2E_PART or "all"
+    if part in ("all", "main"):
+        print(f"Starting test server on {BASE} ...")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(PORT), "--log-level", "warning"],
+            cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        try:
+            started = False
+            for _ in range(80):
+                await asyncio.sleep(0.15)
+                try:
+                    with urllib.request.urlopen(BASE + "/api/health", timeout=1) as resp:
+                        if resp.status == 200:
+                            started = True
+                            break
+                except Exception:
+                    pass
+            if not started:
+                raise RuntimeError("server did not start in time")
+            await run_tests()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=6)
+            except Exception:
+                proc.kill()
+            log = ""
+            if proc.stdout:
+                try:
+                    log = proc.stdout.read()
+                except Exception:
+                    pass
+            if log and ("Traceback" in log or "ERROR" in log):
+                print("--- server log tail ---\n" + log[-5000:])
+    if part in ("all", "chosung_auto"):
+        await run_chosung_auto_tests()
+    print("\n🎉 ALL E2E TESTS PASSED")
 
 
 if __name__ == "__main__":

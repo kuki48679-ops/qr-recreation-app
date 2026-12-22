@@ -168,7 +168,7 @@
     gamesGrid: $("gamesGrid"),
     configPanel: $("configPanel"), winnerCountSeg: $("winnerCountSeg"), winnerConfigBox: $("winnerConfigBox"), winnerConfigHint: $("winnerConfigHint"),
     excludeWinnersToggle: $("excludeWinnersToggle"), liveRoundControls: $("liveRoundControls"),
-    btnStart: $("btnStart"), btnDeselect: $("btnDeselect"), btnResetWinners: $("btnResetWinners"),
+    btnStart: $("btnStart"), btnForceNext: $("btnForceNext"), btnDeselect: $("btnDeselect"), btnResetWinners: $("btnResetWinners"),
     btnResetAll: $("btnResetAll"),
     progressMeta: $("progressMeta"), roundInfoNote: $("roundInfoNote"), sidebar: $("sidebar"),
     btnGameSelect: $("btnGameSelect"), btnSettings: $("btnSettings"), btnSettingsClose: $("btnSettingsClose"), settingsBackdrop: $("settingsBackdrop"),
@@ -233,6 +233,7 @@
       if (requestNextQuestion()) return;   // 수동 모드(자동 OFF)에서는 ▶ 다음 문제로 덱을 이어서 출제
       startSelected();
     });
+    if (els.btnForceNext) els.btnForceNext.addEventListener("click", function () { forceNextQuestion(); });
     els.btnDeselect.addEventListener("click", function () {
       rt.rpc("game:select", { game: null }).then(function (res) {
         if (!res.ok) toast(res.message || "해제하지 못했어요.", "err");
@@ -745,6 +746,16 @@
     }
     els.btnStart.textContent = startText;
 
+    // ⏭ 수동 강제 넘김 안전 버튼 — OX·초성 멀티 문제 세트가 playing/ended 이면 항상 표시 (자동 ON/OFF 무관)
+    const fNext = forceNextInfo(state);
+    if (els.btnForceNext) {
+      els.btnForceNext.classList.toggle("hidden", !fNext);
+      if (fNext) {
+        els.btnForceNext.textContent = fNext.label;
+        els.btnForceNext.dataset.mode = fNext.mode;
+      }
+    }
+
     // Dynamic round controls (stop / reveal)
     let ctrlHtml = "";
     if (state.activeGame && phase === "countdown") {
@@ -772,7 +783,10 @@
       const g = GAME_MAP[state.activeGame];
       const parts = [];
       if (state.phase === "countdown") parts.push("⏳ <b>3초 카운트다운</b> 후 자동 시작됩니다.");
-      else if (state.phase === "playing") parts.push("🟢 진행 중 — 결과 공개/종료 버튼으로 바로 마무리할 수 있어요.");
+      else if (state.phase === "playing") {
+        parts.push("🟢 진행 중 — 결과 공개/종료 버튼으로 바로 마무리할 수 있어요.");
+        if (forceNextInfo(state)) parts.push("문제가 안 넘어가면 <b>⏭ 다음 문제</b> 버튼을 누르면 현재 문제를 정리하고 바로 다음 문제로 넘어가요.");
+      }
       else if (state.phase === "ended") {
         const qn = quizNextInfo(state);
         if (qn) parts.push(`🏁 정답 공개 완료 — ${(state.round && state.round.autoNextAt) ? "잠시 뒤 자동으로 다음 문제로 넘어가요" : "아래 <b>▶ 다음 문제</b> 버튼으로 이어서 출제하세요"} (${qn.pos}/${qn.total}).`);
@@ -1006,6 +1020,59 @@
     return true;
   }
 
+  // ⏭ 수동 강제 넘김 안전 버튼 정보 — 서버가 들고 있는 라운드 덱 기준이라
+  // 이 기기의 로컬 설정에 덱이 없어도(또는 설정을 수정했어도) 항상 동작합니다.
+  function forceNextInfo(st) {
+    st = st || state;
+    if (!st || !st.activeGame || !st.round || st.round.preview) return null;
+    const key = st.activeGame;
+    if (key !== "ox" && key !== "chosung") return null;
+    if (st.round.key !== key) return null;
+    if (st.phase !== "playing" && st.phase !== "ended") return null;
+    const r = st.round;
+    const total = Number(r.deckTotal) || 0;
+    if (total <= 1) return null;   // 단일 문제는 멀티 문제 세트가 아니라 표시하지 않음
+    const pos = Number(r.deckPos) || 1;
+    const hasNext = !!r.hasNext && pos < total;
+    if (!hasNext) {
+      if (st.phase === "ended") return { key: key, mode: "fresh", label: "🔄 새 세트 시작" };
+      return { key: key, mode: "finish", label: `⏭ 마지막 문제 공개 (${pos}/${total})` };
+    }
+    const nextPos = Number(r.nextPos) || (pos + 1);
+    return { key: key, mode: "next", pos: nextPos, total: total, label: `⏭ 다음 문제 (${nextPos}/${total})` };
+  }
+
+  // 새 세트 시작 설정 — 로컬 설정 덱이 유효하면 새 덱을 뽑고, 없으면 방금 라운드의 덱을 섞어 재사용
+  function freshQuizSetConfig(key) {
+    if (key === "ox") {
+      const fresh = Q.oxFreshSetCfg ? Q.oxFreshSetCfg(draft.ox, state && state.round) : null;
+      if (fresh) { saveDraft(); if (lastConfigKey === "ox") renderConfigPanel("ox"); }
+      return fresh;
+    }
+    const fresh = Q.chosungFreshSetCfg ? Q.chosungFreshSetCfg(draft.chosung, state && state.round) : null;
+    if (fresh) { saveDraft(); if (lastConfigKey === "chosung") renderConfigPanel("chosung"); }
+    return fresh;
+  }
+
+  function startFreshQuizSet(key) {
+    const cfg = freshQuizSetConfig(key);
+    if (!cfg) { toast("새 세트를 만들 문제 정보가 없어요. 설정에서 카테고리를 골라 주세요.", "warn", 2000); return; }
+    rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {
+      if (!res.ok) toast(res.message || "새 세트를 시작하지 못했어요.", "err");
+      else ensureAudio();
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function forceNextQuestion() {
+    const info = forceNextInfo();
+    if (!info) return;
+    if (info.mode === "fresh") { startFreshQuizSet(info.key); return; }
+    ensureAudio();
+    rt.rpc(info.key + ":next").then(function (res) {
+      if (!res.ok) toast(res.message || "다음 문제로 넘기지 못했어요.", res.setComplete ? "warn" : "err", 1800);
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
   function startSelected() {
     if (!state || !state.activeGame) {
       toast("먼저 게임을 선택해 주세요.", "warn");
@@ -1023,13 +1090,11 @@
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
     else if (key === "ox") {
       // 🏁 세트 완료 후 "새 세트 시작": 한 문제만 다시 틀지 않고 새 10문제 덱을 뽑아 1/10부터 시작!
-      const fresh = setDone && Q.oxFreshSetCfg ? Q.oxFreshSetCfg(draft.ox, state.round) : null;
-      if (fresh) { saveDraft(); if (lastConfigKey === "ox") renderConfigPanel("ox"); }
+      const fresh = setDone ? freshQuizSetConfig("ox") : null;
       cfg = fresh || Object.assign({ question: draft.ox.question, answer: draft.ox.answer }, Q.oxRoundMeta(draft.ox));
     }
     else if (key === "chosung") {
-      const fresh = setDone && Q.chosungFreshSetCfg ? Q.chosungFreshSetCfg(draft.chosung, state.round) : null;
-      if (fresh) { saveDraft(); if (lastConfigKey === "chosung") renderConfigPanel("chosung"); }
+      const fresh = setDone ? freshQuizSetConfig("chosung") : null;
       cfg = fresh || Object.assign({ chosung: draft.chosung.chosung, hint: draft.chosung.hint, answer: draft.chosung.answer }, Q.chosungRoundMeta(draft.chosung));
     }
     rt.rpc("game:start", { game: key, config: cfg }).then(function (res) {

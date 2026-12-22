@@ -56,6 +56,10 @@
       <button type="button" class="btn primary" id="rmStart">🏁 시작 / 출발!</button>
       <button type="button" class="btn red stop" id="rmStop" disabled>⏹ 종료</button>
     </div>
+    <!-- ⏭ 수동 강제 넘김(안전 버튼) — OX·초성 멀티 문제 세트가 진행 중/종료 상태이면 항상 표시 -->
+    <div class="remote-force-next hidden" id="rmForceNextWrap">
+      <button type="button" class="btn yellow block" id="rmForceNext" title="진행 중이어도 현재 문제를 정리하고 바로 다음 문제로 넘깁니다">⏭ 다음 문제</button>
+    </div>
     <div class="remote-two">
       <button type="button" class="btn" id="rmDeselect">게임 선택 해제</button>
       <button type="button" class="btn" id="rmNext">🔄 다음 라운드</button>

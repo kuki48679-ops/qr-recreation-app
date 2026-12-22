@@ -815,6 +815,8 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 .remote-action-bar .btn.stop { font-size: 14px; }
 .remote-two { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
 .remote-two .btn { min-height: 46px; font-size: 13px; border-radius: 12px; }
+.remote-force-next { margin-bottom: 8px; }
+.remote-force-next .btn { width: 100%; min-height: 54px; font-size: 16px; border-radius: 14px; letter-spacing: .2px; }
 .remote-toggles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .remote-toggle { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-height: 46px; padding: 6px 10px; border-radius: 11px; border: 1px solid var(--line); background: rgba(255,255,255,0.045); font-weight: 800; font-size: 12px; color: var(--text); text-align: left; }
 .remote-toggle.on { border-color: rgba(57,229,255,0.52); background: rgba(57,229,255,0.10); color: #c7f6ff; }

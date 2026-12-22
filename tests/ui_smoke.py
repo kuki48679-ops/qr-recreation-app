@@ -1038,6 +1038,10 @@ def main():
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
             assert host.locator(".ox-cat-badge").count() == 0, "custom chosung should not show category badge"
             assert "ㅅㅇ" in host.locator(".chosung-chars").inner_text()
+            # 단일 문제(멀티 문제 세트가 아님) → ⏭ 수동 강제 넘김 버튼 숨김
+            host.wait_for_function("document.querySelector('#btnForceNext')?.classList.contains('hidden')", timeout=2500)
+            remote.wait_for_function("document.querySelector('#rmForceNextWrap')?.classList.contains('hidden')", timeout=2500)
+            assert host.locator("#btnForceNext").is_hidden() and remote.locator("#rmForceNextWrap").is_hidden(), "single-question chosung should hide force-next buttons"
             aud.fill("#audChosungInput", "서울")
             aud.click("#audChosungSubmit")
             aud.wait_for_function("(document.querySelector('#audChosungMsg')?.textContent || '').includes('정답')", timeout=3000)
@@ -1106,6 +1110,52 @@ def main():
             host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('1/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=4000)
             assert "1/10" in remote.locator("#rmMiniStage").inner_text(), remote.locator("#rmMiniStage").inner_text()
             print("OK 초성 '새 세트 시작!': 세트 완료 후 다시 시작하면 새 10문제 덱 1/10부터 (마지막 문제에 멈추지 않음)")
+
+            # 8d. ⏭ 수동 강제 넘김(안전 버튼) — OX·초성 멀티 문제 세트가 playing/ended 이면 자동 ON/OFF 무관하게
+            #     /host(#btnForceNext)·/remote(#rmForceNext) 항상 표시되고, 한 번 탭으로 즉시 다음 문제로 넘어감
+            # (지금: 초성 1/10 playing · 자동 다음 문제 OFF 상태)
+            remote.wait_for_function("!document.querySelector('#rmForceNextWrap')?.classList.contains('hidden')", timeout=2500)
+            host.wait_for_function("document.querySelector('#btnForceNext') && !document.querySelector('#btnForceNext').classList.contains('hidden')", timeout=2500)
+            assert remote.locator("#rmForceNext").is_visible() and host.locator("#btnForceNext").is_visible(), "force-next button should be visible during playing (autoNext OFF)"
+            assert remote.locator("#rmForceNext").inner_text() == "⏭ 다음 문제 (2/10)", remote.locator("#rmForceNext").inner_text()
+            assert host.locator("#btnForceNext").inner_text() == "⏭ 다음 문제 (2/10)", host.locator("#btnForceNext").inner_text()
+            cs_ans1 = remote.locator("#rmCsAnswer").input_value().strip()
+            assert cs_ans1, "chosung Q1 answer missing"
+            aud.wait_for_function("!!document.querySelector('#audChosungInput') && !document.querySelector('#audChosungInput').disabled", timeout=4000)
+            aud.fill("#audChosungInput", cs_ans1)
+            aud.click("#audChosungSubmit")
+            aud.wait_for_function("(document.querySelector('#audChosungMsg')?.textContent || '').includes('정답')", timeout=3000)
+            # (1) 진행 중(정답 공개 전) /remote 강제 넘김 1탭 → 현재 문제를 정리하고 2/10 바로 시작(카운트다운 없음)
+            remote.click("#rmForceNext")
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('2/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=2500)
+            assert host.locator("#countdownOverlay").is_hidden(), "force-next next question should skip the 3s countdown"
+            remote.wait_for_function("document.querySelector('#rmForceNext')?.textContent === '⏭ 다음 문제 (3/10)'", timeout=2500)
+            host.wait_for_function("document.querySelector('#btnForceNext')?.textContent === '⏭ 다음 문제 (3/10)'", timeout=2500)
+            print("OK ⏭ 초성 강제 넘김(진행 중·자동 OFF): /remote 1탭 → 2/10 즉시 시작(카운트다운 생략), host·remote 버튼 항상 표시")
+            # (2) ended(수동 모드, 자동 OFF): 정답 공개 후에도 두 버튼 표시 → 스크린샷
+            remote.evaluate("() => { const b = document.getElementById('rmRevealBtn'); if (b && !b.disabled) b.click(); }")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            host.wait_for_function("document.querySelector('#btnForceNext')?.textContent === '⏭ 다음 문제 (3/10)'", timeout=2500)
+            assert host.locator(".gs-autonext-banner").count() == 0, "autoNext OFF should not show auto-next banner"
+            assert remote.locator("#rmForceNext").is_visible() and host.locator("#btnForceNext").is_visible(), "force-next button should be visible during ended (autoNext OFF)"
+            host.screenshot(path=str(SHOTS / "host-chosung-manual-next.png"))
+            remote.screenshot(path=str(SHOTS / "remote-chosung-manual-next-390.png"))
+            # (3) 자동 다음 문제 ON(대기 중 재예약) → 5초 자동 넘김 대기 중에도 버튼 표시 · /host 1탭으로 즉시 3/10
+            remote.click("#rmChosungAutoNextBtn")
+            remote.wait_for_function("document.querySelector('#rmChosungAutoNextBtn').textContent.includes('ON')", timeout=2500)
+            host.wait_for_selector(".gs-autonext-banner", timeout=2500)
+            t_force1 = time.monotonic()
+            host.click("#btnForceNext")
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('3/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=2500)
+            assert time.monotonic() - t_force1 < 2.5, f"force-next during auto-next wait too slow: {time.monotonic() - t_force1:.2f}s"
+            assert host.locator("#countdownOverlay").is_hidden(), "force-next during auto-next wait must skip countdown"
+            # (4) 자동 ON + 진행 중: /host 강제 넘김 1탭 → 4/10 즉시 시작
+            host.wait_for_function("document.querySelector('#btnForceNext')?.textContent === '⏭ 다음 문제 (4/10)'", timeout=2500)
+            host.click("#btnForceNext")
+            host.wait_for_function("document.querySelector('.ox-deck-badge')?.textContent.includes('4/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=2500)
+            remote.wait_for_function("document.querySelector('#rmForceNext')?.textContent === '⏭ 다음 문제 (5/10)'", timeout=2500)
+            print("OK ⏭ 초성 강제 넘김(ended·자동 ON): 자동 넘김 5초 대기 중 /host 1탭 → 즉시 3/10 · 진행 중 /host 1탭 → 4/10 (0 console/page errors)")
+
             # 진행 중인 새 세트를 정리(종료)한 뒤 다음 게임 테스트로 이동 — 다른 게임 선택 시 확인창이 뜨지 않도록
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)

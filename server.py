@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import math
 import os
 import random
@@ -23,16 +24,18 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+logger = logging.getLogger("qrrec")
+
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 STATIC_DIR = PUBLIC_DIR / "static"
 
 DEFAULT_TITLE = "MC 송명인 QR 레크리에이션"
 HOST_PIN = os.environ.get("HOST_PIN", "1234")
-COUNTDOWN_MS = 3000
+COUNTDOWN_MS = int(os.environ.get("QRREC_COUNTDOWN_MS", "3000"))
 MAX_PLAYERS = 500
-# 정답 공개 후 다음 문제로 자동 넘김까지 대기 시간 (OX·초성 공통)
-AUTO_NEXT_DELAY_MS = 5000
+# 정답 공개 후 다음 문제로 자동 넘김까지 대기 시간 (OX·초성 공통, 기본 5000ms)
+AUTO_NEXT_DELAY_MS = int(os.environ.get("QRREC_AUTO_NEXT_DELAY_MS", "5000"))
 # 럭키 드로우를 제외한 모든 게임의 결과는 1~5등(Top 5)으로 표시
 TOP_RESULTS_N = 5
 # 조용히 끊긴 모바일 연결을 빠르게 정리하기 위한 WebSocket 하트비트 (앱 레벨 ping/pong)
@@ -375,6 +378,7 @@ class Hub:
             else:
                 result = {"ok": False, "message": "알 수 없는 요청입니다."}
         except Exception as exc:  # never kill a socket on one bad action
+            logger.exception("RPC 처리 오류 (%s)", typ)
             result = {"ok": False, "message": f"요청 처리 오류: {exc}"}
         if req_id is not None:
             payload = dict(result)
@@ -958,6 +962,8 @@ class Hub:
             self.timers.pop(name, None)
             try:
                 fn()
+            except Exception:
+                logger.exception("타이머 처리 오류 (timer=%s)", name)
             finally:
                 if broadcast:
                     self.queue_broadcast()
@@ -1302,13 +1308,28 @@ class Hub:
             self.ox_auto_next = enabled
         else:
             self.chosung_auto_next = enabled
-        # 진행 중이던 라운드가 정답 공개 후 자동 넘김 대기 중이면 즉시 취소
+        # 진행 중이던 라운드가 정답 공개 후 자동 넘김 대기 중이면 즉시 취소 / 다시 ON이면 재예약
         r = self.round
-        if not enabled and r and r.get("key") == game:
-            self.cancel_timer("autonext")
-            if r.get("auto_next_at"):
-                r["auto_next_at"] = None
-            r["auto_next"] = False
+        if r and not r.get("preview") and r.get("key") == game and self.active_game == game:
+            if not enabled:
+                self.cancel_timer("autonext")
+                if r.get("auto_next_at"):
+                    r["auto_next_at"] = None
+                r["auto_next"] = False
+            else:
+                r["auto_next"] = True
+                deck = r.get("deck") or []
+                cur_idx = int(r.get("deck_pos") or 1) - 1
+                if (self.phase == "ended" and r.get("revealed") and r.get("has_next")
+                        and not r.get("auto_next_at") and 0 <= cur_idx + 1 < len(deck)):
+                    r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
+                    nxt, nidx = deck[cur_idx + 1], cur_idx + 1
+                    if game == "ox":
+                        self.set_timer("autonext", AUTO_NEXT_DELAY_MS,
+                                       lambda rr=r, nn=nxt, ii=nidx: self._ox_auto_advance(rr, nn, ii))
+                    else:
+                        self.set_timer("autonext", AUTO_NEXT_DELAY_MS,
+                                       lambda rr=r, nn=nxt, ii=nidx: self._chosung_auto_advance(rr, nn, ii))
         self.queue_broadcast()
         name = "OX" if game == "ox" else "초성"
         return {"ok": True, "autoNext": enabled,
@@ -1316,36 +1337,52 @@ class Hub:
                 "message": (f"⏭️ {name} 자동 다음 문제 ON" if enabled else f"⏹ {name} 자동 다음 문제 OFF")}
 
     def on_next_question(self, client: Client, msg: dict, game: str) -> dict:
-        """▶ 다음 문제 (수동 모드 / 즉시 넘김) — 현재 라운드 덱의 다음 문제를 바로 시작합니다."""
+        """⏭ 다음 문제 (수동 모드 / 강제 넘김 안전 버튼).
+
+        - ended: 대기 중인 자동 넘김 타이머를 취소하고 즉시 다음 문제를 시작합니다.
+        - playing: 멈춘 타이머/자동 넘김을 기다리지 않고, 현재 문제를 먼저 공개·채점한 뒤
+          곧바로 다음 문제를 시작합니다 (skip_countdown=True).
+        - 마지막 문제면 세트 완료(setComplete) 상태로 마무리합니다.
+        """
         err = self.require_host(client)
         if err:
             return err
         r = self.round
         name = "OX" if game == "ox" else "초성"
-        if not r or r.get("key") != game or self.active_game != game:
+        if not r or r.get("preview") or r.get("key") != game or self.active_game != game:
             return {"ok": False, "message": f"진행 중인 {name} 퀴즈가 없어요."}
         if self.phase == "countdown":
             return {"ok": False, "message": "카운트다운 중에는 다음 문제로 넘길 수 없어요."}
-        if self.phase != "ended" or not r.get("revealed"):
-            return {"ok": False, "message": "정답을 공개한 뒤 다음 문제로 넘길 수 있어요."}
+        if self.phase not in ("playing", "ended"):
+            return {"ok": False, "message": f"진행 중인 {name} 퀴즈가 없어요."}
+        forced = False
+        if self.phase == "playing":
+            # 진행 중에 눌러도 멈추지 않도록: 현재 문제를 먼저 공개·채점합니다.
+            if game == "ox":
+                self.reveal_ox(r)
+            else:
+                self.finish_chosung(r)
+            forced = True
+            if self.round is not r or self.phase != "ended":
+                return {"ok": False, "message": f"{name} 문제를 마무리하지 못해 다음 문제로 넘기지 못했어요."}
+        # 대기 중인 자동 넘김 타이머가 있으면 취소하고 즉시(next_pos = current_pos + 1) 넘깁니다.
+        self.cancel_timer("autonext")
+        r["auto_next_at"] = None
         deck = r.get("deck") or []
         if not deck:
-            return {"ok": False, "message": "이 문제는 단일 문제라 다음 문제가 없어요."}
+            self.queue_broadcast()
+            return {"ok": False, "setComplete": False,
+                    "message": f"이 {name} 문제는 단일 문제라 다음 문제가 없어요. 카테고리를 골라 새 세트를 시작하세요."}
         total = int(r.get("deck_total") or len(deck))
         cur_idx = int(r.get("deck_pos") or 1) - 1
         nxt_idx = cur_idx + 1
         if nxt_idx >= len(deck):
             # 마지막 문제 다음: 세트 완료 상태만 확정
-            self.cancel_timer("autonext")
-            r["auto_next_at"] = None
             r["has_next"] = False
             r["set_complete"] = True
             self.queue_broadcast()
-            return {"ok": False, "setComplete": True,
-                    "message": f"🏁 {total}문제 세트 완료! 새 세트는 🔄 {name} 포인트 초기화 후 시작하세요."}
-        # 대기 중인 자동 넘김이 있으면 취소하고 즉시 다음 문제를 시작합니다.
-        self.cancel_timer("autonext")
-        r["auto_next_at"] = None
+            return {"ok": False, "setComplete": True, "revealedLast": forced,
+                    "message": f"🏁 {total}문제 세트 완료! 새 세트는 🔄 새 세트 시작으로 다시 시작하세요."}
         nxt = deck[nxt_idx]
         if game == "ox":
             cfg = {
@@ -1371,7 +1408,7 @@ class Hub:
         if not res.get("ok"):
             self.queue_broadcast()
             return res
-        return {"ok": True, "deckPos": nxt_idx + 1, "deckTotal": total,
+        return {"ok": True, "deckPos": nxt_idx + 1, "deckTotal": total, "forced": forced,
                 "message": f"▶ 다음 문제 ({nxt_idx + 1}/{total}) 시작!"}
 
     # ------------------------------------------------------------------ demo mode (virtual participants)
@@ -1443,7 +1480,7 @@ class Hub:
                 try:
                     await self.demo_step()
                 except Exception:
-                    pass
+                    logger.exception("시연 참가자 처리 오류")
         except asyncio.CancelledError:
             pass
 
@@ -1513,9 +1550,7 @@ class Hub:
                     if correct:
                         r["correct_order"].append(cid)
                     changed = True
-            active = [a for a in r.get("active_ids", []) if a in self.players]
-            if active and all(a in r["submissions"] for a in active):
-                self.set_timer("main", 800, lambda rr=r: self.finish_chosung(rr))
+            self._maybe_schedule_chosung_reveal(r)
 
         elif key == "balloon":
             for cid in demo_ids:
@@ -1683,6 +1718,9 @@ class Hub:
     def clear_round_and_phase_playing(self, key: str, r: dict, now: int, skip_countdown: bool = False) -> None:
         # `now` is the scheduled round start time (3 seconds from the host's click),
         # or the current time when `skip_countdown` is True (auto-advanced next question).
+        # 새 라운드가 검증을 통과한 뒤에만 기존 타이머를 정리합니다 (잘못된 설정으로 재시작을
+        # 시도해도 진행 중인 라운드의 타이머가 지워져 멈추는 일이 없도록).
+        self.clear_timers()
         self.active_game = key
         self.round = r
         r["_token"] = uuid.uuid4().hex
@@ -1814,10 +1852,10 @@ class Hub:
         return self.start_game(game, cfg if isinstance(cfg, dict) else {})
 
     def start_game(self, game: str, cfg: dict, skip_countdown: bool = False) -> dict:
-        self.clear_timers()
         # Every round starts with a synchronized 3-2-1 countdown, except auto-advanced
         # follow-up questions (skip_countdown=True), which go straight into `playing`.
         # All round times (started_at/ends_at) are based on `now`, the moment the round goes live.
+        # NOTE: 기존 타이머 정리는 설정 검증을 통과한 뒤 clear_round_and_phase_playing 안에서 수행합니다.
         click_now = now_ms()
         delay_ms = 0 if skip_countdown else COUNTDOWN_MS
         now = click_now + delay_ms
@@ -2263,6 +2301,20 @@ class Hub:
         asyncio.create_task(self.emit_sfx("win" if correct else "buzz"))
 
     # ================================================================== GAME: CHOSUNG
+    def _maybe_schedule_chosung_reveal(self, r: dict) -> None:
+        """전원 제출 시 800ms 뒤 정답 공개 — 라운드당 딱 한 번만 예약합니다.
+
+        시연 참가자 루프(0.14초 간격)가 조건을 매번 다시 확인하면서 set_timer('main', 800, ...)를
+        반복 호출하면, 800ms 타이머와 라운드 제한 시간 타이머가 계속 취소·재시작되어
+        라운드가 playing 상태에 영원히 머물렀습니다 (다음 문제로 넘어가지 않던 원인).
+        """
+        if r.get("revealed") or r.get("auto_finish_scheduled"):
+            return
+        active = [a for a in r.get("active_ids", []) if a in self.players]
+        if active and all(a in r["submissions"] for a in active):
+            r["auto_finish_scheduled"] = True
+            self.set_timer("main", 800, lambda rr=r: self.finish_chosung(rr))
+
     def _chosung_auto_advance(self, r: dict, nxt: dict, idx: int) -> None:
         if self.round is not r or self.active_game != "chosung":
             return
@@ -2936,9 +2988,7 @@ class Hub:
                 in_winners = rank_no <= TOP_RESULTS_N
                 points_preview = 150 if rank_no == 1 else (120 if rank_no == 2 else (100 if rank_no == 3 else 80))
             # 전원 제출(정답·오답 포함) 시 자동으로 정답 공개 — 오답이어도 다음 문제에 그대로 참여 가능
-            active = [a for a in r.get("active_ids", []) if a in self.players]
-            if active and all(a in r["submissions"] for a in active):
-                self.set_timer("main", 800, lambda: self.finish_chosung(r))
+            self._maybe_schedule_chosung_reveal(r)
             self.queue_broadcast()
             if correct:
                 return {"ok": True, "correct": True, "inWinners": in_winners, "points": points_preview,
