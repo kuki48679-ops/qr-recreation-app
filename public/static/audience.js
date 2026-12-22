@@ -33,6 +33,11 @@
   const local = {};
   function resetRoundLocal() {
     local.clickCount = 0;
+    local.tapTapTimes = [];
+    local.tapFreezeUntil = 0;
+    local.tapAccepted = 0;
+    local.tapPointerId = null;
+    local.tapDiff = null;
     local.oxChoice = null;
     local.oxRoundKey = null;
     local.chosungBusy = false; local.chosungResult = null;
@@ -440,9 +445,23 @@
     if (key === "clicker") {
       const row = (r.rows || []).find(function (x) { return x.clientId === mine; });
       local.clickCount = Math.max(local.clickCount || 0, row ? row.count : 0);
+      const diff = (r.clickerDifficulty === "하" || r.clickerDifficulty === "상") ? r.clickerDifficulty : "중";
+      const diffDesc = diff === "하" ? "고정 버튼 · 한 손가락으로 연타!"
+        : diff === "상" ? "작은 타깃 + 💣 폭탄을 피하세요!"
+        : "움직이는 타깃을 따라 치세요!";
+      const bombs = diff === "상"
+        ? `<button type="button" class="tap-bomb" data-bomb="0" aria-label="폭탄 피하기">💣</button><button type="button" class="tap-bomb" data-bomb="1" aria-label="폭탄 피하기">💣</button>`
+        : "";
       return `${ctrlHead(g, autoTimer(r))}
-        <div class="tap-counter"><span id="audClickCount">${local.clickCount}</span><small>내 클릭 수 · 화면을 보며 연타!</small></div>
-        <button type="button" class="big-action green" id="btnAudClick" style="min-height:160px;font-size:34px;border-radius:26px">⚡ 빨리 눌러!</button>
+        <div class="tap-diff-row">
+          <span class="tap-diff-badge diff-${diff}" id="audClickDifficulty">난이도 ${diff} · ${diffDesc}</span>
+          <span class="tap-speed" id="audTapSpeed"></span>
+        </div>
+        <div class="tap-counter"><span id="audClickCount">${local.clickCount}</span><small id="audClickCountLabel">내 터치 수${diff === "하" ? "" : " · 타깃을 따라가세요!"} · 제한 없음 ∞</small></div>
+        <div class="tap-arena diff-${diff}" id="tapArena">
+          <button type="button" class="big-action green tap-target" id="btnAudClick" aria-label="빨리 눌러">⚡<span class="tt-label">터치!</span></button>
+          ${bombs}
+        </div>
         <div class="ctrl-my-rank" id="audClickRank">지금부터 마구 연타하세요!</div>`;
     }
 
@@ -881,22 +900,160 @@
   function bindPlayingEvents(key) {
     const card = els.controller;
     if (key === "clicker") {
+      const arena = document.getElementById("tapArena");
       const btn = document.getElementById("btnAudClick");
-      if (btn) {
-        btn.addEventListener("pointerdown", function (ev) {
-          ev.preventDefault();
-          if (!isPlaying("clicker")) return;
-          local.clickCount += 1;
-          setText("audClickCount", local.clickCount);
-          rt.notify("game:action", { action: { type: "click" } });
-        });
-        btn.addEventListener("click", function (ev) {
-          if (ev.detail !== 0) return;
-          if (!isPlaying("clicker")) return;
-          local.clickCount += 1; setText("audClickCount", local.clickCount);
-          rt.notify("game:action", { action: { type: "click" } });
+      if (!arena || !btn) return;
+      const r = state.round || {};
+      const diff = (r.clickerDifficulty === "하" || r.clickerDifficulty === "상") ? r.clickerDifficulty : "중";
+      local.tapDiff = diff;
+      local.tapAccepted = 0;
+      local.tapTapTimes = [];
+      local.tapFreezeUntil = 0;
+      local.tapPointerId = null;
+      local.tapPending = 0;
+      local.tapPenaltyEpoch = 0;
+      const bombs = diff === "상" ? Array.prototype.slice.call(arena.querySelectorAll(".tap-bomb")) : [];
+      const JUMP_EVERY = diff === "상" ? 3 : 4;
+      const FREEZE_MS = 900;
+      const PENALTY = 2;
+
+      function recentRate() {
+        const nowMs = Date.now();
+        local.tapTapTimes = (local.tapTapTimes || []).filter(function (t) { return nowMs - t <= 1500; });
+        return local.tapTapTimes.length / 1.5;
+      }
+      function frozen() { return Date.now() < (local.tapFreezeUntil || 0); }
+      function updateSpeedLabel() {
+        const el = document.getElementById("audTapSpeed");
+        if (!el) return;
+        if (frozen()) {
+          el.classList.add("freeze");
+          el.textContent = `💥 폭탄! ${Math.max(0, (local.tapFreezeUntil - Date.now()) / 1000).toFixed(1)}초 정지`;
+        } else {
+          el.classList.remove("freeze");
+          const rate = recentRate();
+          el.textContent = rate > 0 ? `⚡ ${rate.toFixed(1)}회/초` : "";
+        }
+      }
+      function placeTarget(initial) {
+        const W = arena.clientWidth, H = arena.clientHeight;
+        if (W < 20 || H < 20) return;
+        if (diff === "하") {
+          btn.style.left = ""; btn.style.top = ""; btn.style.width = ""; btn.style.height = "";
+          return;
+        }
+        const rate = recentRate();
+        let size;
+        if (diff === "상") {
+          const base = Math.max(78, Math.min(124, Math.min(W, H) * 0.30));
+          size = Math.round(base * (1 - Math.min(0.22, rate * 0.016)));
+        } else {
+          const base = Math.max(116, Math.min(186, Math.min(W, H) * 0.44));
+          size = Math.round(base * (1 - Math.min(0.22, rate * 0.014)));
+        }
+        size = Math.max(64, Math.min(size, W - 12, H - 12));
+        const maxX = Math.max(0, W - size), maxY = Math.max(0, H - size);
+        let x = Math.round(maxX / 2), y = Math.round(maxY / 2);
+        if (!initial) {
+          const curX = parseFloat(btn.style.left) || 0, curY = parseFloat(btn.style.top) || 0;
+          const curS = parseFloat(btn.style.width) || size;
+          const cx = curX + curS / 2, cy = curY + curS / 2;
+          const minDist = Math.hypot(W, H) * 0.28;
+          for (let i = 0; i < 12; i++) {
+            const tx = Math.round(Math.random() * maxX), ty = Math.round(Math.random() * maxY);
+            x = tx; y = ty;
+            if (Math.hypot(tx + size / 2 - cx, ty + size / 2 - cy) >= minDist) break;
+          }
+        }
+        btn.style.width = size + "px";
+        btn.style.height = size + "px";
+        btn.style.left = x + "px";
+        btn.style.top = y + "px";
+        if (!initial) {
+          btn.classList.remove("jump"); void btn.offsetWidth; btn.classList.add("jump");
+        }
+        bombs.forEach(function (b, i) {
+          const bs = Math.max(52, Math.min(68, Math.round(size * 0.46)));
+          b.style.width = bs + "px"; b.style.height = bs + "px";
+          const bMaxX = Math.max(0, W - bs), bMaxY = Math.max(0, H - bs);
+          let bx = 0, by = 0;
+          for (let k = 0; k < 24; k++) {
+            bx = Math.round(Math.random() * bMaxX); by = Math.round(Math.random() * bMaxY);
+            const dTarget = Math.hypot(bx + bs / 2 - (x + size / 2), by + bs / 2 - (y + size / 2));
+            const other = bombs[i === 0 ? 1 : 0];
+            const ox = other ? (parseFloat(other.style.left) || 0) : null;
+            const oy = other ? (parseFloat(other.style.top) || 0) : null;
+            const dOther = ox == null ? 9999 : Math.hypot(bx - ox, by - oy);
+            if (dTarget > (size + bs) * 0.62 && dOther > bs * 1.15) break;
+          }
+          b.style.left = bx + "px"; b.style.top = by + "px";
         });
       }
+      function registerTap() {
+        local.tapTapTimes.push(Date.now());
+        local.tapAccepted += 1;
+        local.tapPending = (local.tapPending || 0) + 1;
+        const epoch = local.tapPenaltyEpoch || 0;
+        local.clickCount += 1;
+        setText("audClickCount", local.clickCount);
+        rt.rpc("game:action", { action: { type: "click" } }).then(function (res) {
+          local.tapPending = Math.max(0, (local.tapPending || 0) - 1);
+          if (!res || !res.ok || res.count == null) return;
+          if ((local.tapPenaltyEpoch || 0) !== epoch) return; // 그 사이 폭탄 페널티가 있으면 페널티 ack가 최종값을 맞춘다
+          local.clickCount = Math.max(local.clickCount, res.count + (local.tapPending || 0));
+          setText("audClickCount", local.clickCount);
+        }).catch(function () {
+          local.tapPending = Math.max(0, (local.tapPending || 0) - 1);
+        });
+        if (diff !== "하" && local.tapAccepted % JUMP_EVERY === 0) placeTarget(false);
+        updateSpeedLabel();
+      }
+      function claimPointer(ev) {
+        // 한 번에 한 손가락(주 포인터)만 인정 — 멀티터치 보조 손가락·오른쪽/휠 클릭 무시
+        if (ev.isPrimary === false) return false;
+        if (ev.pointerType === "mouse" && ev.button !== 0) return false;
+        ev.preventDefault();
+        if (local.tapPointerId != null) return false;
+        local.tapPointerId = ev.pointerId;
+        return true;
+      }
+      btn.addEventListener("pointerdown", function (ev) {
+        if (!claimPointer(ev)) return;
+        if (!isPlaying("clicker")) return;
+        if (frozen()) { updateSpeedLabel(); return; }
+        registerTap();
+      });
+      btn.addEventListener("keydown", function (ev) {
+        if ((ev.key === "Enter" || ev.key === " ") && !ev.repeat) {
+          ev.preventDefault();
+          if (!isPlaying("clicker") || frozen()) return;
+          registerTap();
+        }
+      });
+      bombs.forEach(function (b) {
+        b.addEventListener("pointerdown", function (ev) {
+          if (!claimPointer(ev)) return;
+          if (!isPlaying("clicker") || frozen()) return;
+          local.tapFreezeUntil = Date.now() + FREEZE_MS;
+          local.tapPenaltyEpoch = (local.tapPenaltyEpoch || 0) + 1;
+          const epoch = local.tapPenaltyEpoch;
+          local.tapPending = 0;
+          local.clickCount = Math.max(0, (local.clickCount || 0) - PENALTY);
+          setText("audClickCount", local.clickCount);
+          rt.rpc("game:action", { action: { type: "penalty", amount: PENALTY } }).then(function (res) {
+            if (res && res.ok && res.count != null && (local.tapPenaltyEpoch || 0) === epoch) {
+              local.clickCount = res.count;
+              setText("audClickCount", local.clickCount);
+            }
+          }).catch(function () {});
+          arena.classList.add("frozen");
+          b.classList.remove("hit"); void b.offsetWidth; b.classList.add("hit");
+          placeTarget(false);
+          updateSpeedLabel();
+        });
+      });
+      placeTarget(true);
+      updateSpeedLabel();
       return;
     }
 
@@ -2049,10 +2206,9 @@
     if (!state || !state.activeGame || state.phase !== "playing" || !state.round) return;
     switch (state.activeGame) {
       case "clicker": {
-        const row = (state.round.rows || []).find(function (x) { return x.clientId === clientId; });
-        local.clickCount = Math.max(local.clickCount || 0, row ? row.count : 0);
-        setText("audClickCount", local.clickCount);
-        const idx = (state.round.rows || []).findIndex(function (x) { return x.clientId === clientId; });
+        // 터치 수는 이 클라이언트의 낙관적 증가 + 서버 ack 값으로 관리한다(브로드캐스트 row로 되돌리지 않음).
+        const rows = state.round.rows || [];
+        const idx = rows.findIndex(function (x) { return x.clientId === clientId; });
         const rankEl = document.getElementById("audClickRank");
         if (rankEl) rankEl.textContent = idx >= 0 ? `현재 ${idx + 1}위 · ${local.clickCount}회 · 계속 연타!` : "지금부터 마구 연타하세요!";
         break;
@@ -2121,7 +2277,37 @@
     if (key === "reaction") updateReactionTick();
     else if (key === "snowball") { updateSnowTargets(); if (local.snowCharging) updateSnowChargeUi(); }
     else if (key === "kart") updateKartCooldownUi();
+    else if (key === "clicker") updateClickerTick();
   }
+
+  function updateClickerTick() {
+    const arena = document.getElementById("tapArena");
+    if (!arena) return;
+    const sp = document.getElementById("audTapSpeed");
+    const left = (local.tapFreezeUntil || 0) - Date.now();
+    if (left > 0) {
+      arena.classList.add("frozen");
+      if (sp) {
+        sp.classList.add("freeze");
+        const txt = `💥 폭탄! ${Math.max(0, left / 1000).toFixed(1)}초 정지`;
+        if (sp.textContent !== txt) sp.textContent = txt;
+      }
+    } else if (arena.classList.contains("frozen")) {
+      arena.classList.remove("frozen");
+      if (sp) {
+        sp.classList.remove("freeze");
+        local.tapTapTimes = [];
+        sp.textContent = "";
+      }
+    }
+  }
+
+  window.addEventListener("pointerup", function (ev) {
+    if (local.tapPointerId === ev.pointerId) local.tapPointerId = null;
+  }, true);
+  window.addEventListener("pointercancel", function (ev) {
+    if (local.tapPointerId === ev.pointerId) local.tapPointerId = null;
+  }, true);
 
   // ------------------------------------------------------------------ boot
   initJoin();

@@ -381,32 +381,97 @@ def main():
             assert remote.locator("#rmClickerDurCustom").input_value() == "5"
             remote.click('#rmClickerDurPresets .preset-chip[data-sec="10"]')
             assert remote.locator("#rmClickerDurCustom").input_value() == "10"
+            # 🎯 터치터치 난이도(하/중/상) UI — host·remote, 기본 중
+            host_diff_chips = host.locator("#clickerDiffRow .preset-chip").all_inner_texts()
+            assert host_diff_chips == ["하 · 고정 버튼", "중 · 이동 타깃", "상 · 작은 타깃 + 💣 폭탄"], f"host clicker diff chips wrong: {host_diff_chips}"
+            assert host.locator("#clickerDiffRow .preset-chip.active").inner_text() == "중 · 이동 타깃", "default clicker difficulty should be 중"
+            assert "터치 수 제한 없음" in host.locator("#configPanel").inner_text(), "clicker note should mention unlimited touches"
+            assert remote.locator("#rmClickerDiffRow .preset-chip").count() == 3
+            assert "중" in remote.locator("#rmClickerDiffLabel").inner_text()
+            remote.click('#rmClickerDiffRow .preset-chip[data-diff="하"]')
+            remote.wait_for_function("document.querySelector('#rmClickerDiffLabel').textContent.includes('하')", timeout=2000)
+            remote.click('#rmClickerDiffRow .preset-chip[data-diff="중"]')
+            remote.wait_for_function("document.querySelector('#rmClickerDiffLabel').textContent.includes('중')", timeout=2000)
             host_settings_close(host)
-            print("OK 터치터치: host 모달 선택 + 10/30초 presets + custom 5~180초 on host & remote")
+            # 🎵 BGM: bgm.js 로드 + ON/OFF 토글 + 볼륨 슬라이더 + remote 토글
+            bgm_info = host.evaluate("() => ({ has: !!window.QRRecBGM, state: window.QRRecBGM ? window.QRRecBGM.getState() : null })")
+            assert bgm_info["has"] and bgm_info["state"]["enabled"] is True, f"bgm.js should load enabled on /host: {bgm_info}"
+            assert host.locator("#btnBgm").is_visible() and host.locator("#btnBgm").inner_text() == "🔊 BGM ON"
+            assert host.locator("#bgmVolume").is_visible(), "BGM volume slider should be visible on host header"
+            host.click("#btnBgm")
+            host.wait_for_function("document.querySelector('#btnBgm').textContent.includes('BGM OFF')", timeout=2500)
+            host.wait_for_function("window.QRRecBGM.isEnabled() === false", timeout=1500)
+            host.click("#btnBgm")
+            host.wait_for_function("document.querySelector('#btnBgm').textContent.includes('BGM ON')", timeout=2500)
+            host.wait_for_function("window.QRRecBGM.isEnabled() === true", timeout=1500)
+            host.evaluate("() => { const el = document.getElementById('bgmVolume'); el.value = '50'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
+            assert abs(host.evaluate("() => window.QRRecBGM.getVolume()") - 0.5) < 0.001, "BGM volume slider should set engine volume"
+            host.evaluate("() => { const el = document.getElementById('bgmVolume'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })); }")
+            assert remote.locator("#rmTBgm").count() == 1 and remote.locator("#rmTBgm").is_visible(), "remote should have BGM toggle"
+            host_settings_close(host)
+            print("OK 터치터치: host 모달 선택 + 난이도 하/중/상 + 10/30초 presets + custom 5~180초 on host & remote")
+            print("OK BGM: bgm.js 로드 · 🔊 BGM ON/OFF 토글 · 볼륨 슬라이더 · remote 토글 verified")
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_function("window.QRRecBGM.getState().mood === 'countdown'", timeout=2500)
             remote.wait_for_selector("#rmMiniStageSection:not(.hidden)", timeout=2000)
             remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
             assert "START!" in remote.locator("#rmMiniStage").inner_text()
             aud.wait_for_selector("#btnAudClick", timeout=7000)
-            # full-screen game mode during 터치터치 playing
+            # full-screen game mode during 터치터치 playing — default 중(이동 타깃)
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
-            clicker_layout = aud.evaluate("""() => { const b = document.getElementById('btnAudClick').getBoundingClientRect(); return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, btnH: Math.round(b.height), chat: getComputedStyle(document.getElementById('chatDock')).display }; }""")
+            clicker_layout = aud.evaluate("""() => {
+              const b = document.getElementById('btnAudClick').getBoundingClientRect();
+              const a = document.getElementById('tapArena').getBoundingClientRect();
+              return { sw: document.documentElement.scrollWidth, iw: window.innerWidth,
+                arenaW: Math.round(a.width), arenaH: Math.round(a.height),
+                btnW: Math.round(b.width), btnH: Math.round(b.height),
+                chat: getComputedStyle(document.getElementById('chatDock')).display,
+                diff: document.getElementById('audClickDifficulty').textContent,
+                countLabel: document.getElementById('audClickCountLabel').textContent };
+            }""")
             assert clicker_layout["chat"] == "none" and clicker_layout["sw"] <= clicker_layout["iw"], f"clicker game mode layout wrong: {clicker_layout}"
-            assert clicker_layout["btnH"] >= 240, f"tap pad should fill the screen: {clicker_layout}"
+            assert "난이도 중" in clicker_layout["diff"] and "타깃" in clicker_layout["diff"], f"audience clicker default should be 중 moving target: {clicker_layout}"
+            assert clicker_layout["arenaH"] >= 300, f"tap arena should fill the screen: {clicker_layout}"
+            assert 100 <= clicker_layout["btnW"] <= 210 and clicker_layout["btnH"] <= clicker_layout["arenaH"] - 40, f"중 mode target should be a compact moving target inside arena: {clicker_layout}"
+            assert "제한 없음" in clicker_layout["countLabel"]
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            host.wait_for_function("window.QRRecBGM.getState().mood === 'sprint' && window.QRRecBGM.getState().running === true", timeout=4000)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
             remote.wait_for_selector("#rmMiniStage .rms-bar-row", timeout=3000)
             assert "터치터치" in remote.locator("#rmMiniStage").inner_text()
-            for _ in range(4):
+            assert "난이도 중" in remote.locator("#rmMiniStage").inner_text(), "remote mini stage should show clicker difficulty"
+            assert "난이도 중" in host.locator("#hostStage").inner_text(), "host stage should show clicker difficulty"
+            # 중 모드: 3번 탭까지는 제자리, 4번째 탭에 타깃이 이동
+            for _ in range(3):
                 aud.locator("#btnAudClick").tap()
+            aud.wait_for_function("parseInt(document.querySelector('#audClickCount').textContent, 10) >= 3", timeout=2000)
+            box1 = aud.locator("#btnAudClick").bounding_box()
+            aud.locator("#btnAudClick").tap()
             aud.wait_for_function("parseInt(document.querySelector('#audClickCount').textContent, 10) >= 4", timeout=2000)
+            box2 = None
+            jump_deadline = time.monotonic() + 3.0
+            while time.monotonic() < jump_deadline:
+                cand = aud.locator("#btnAudClick").bounding_box()
+                if cand:
+                    c1x = box1["x"] + box1["width"] / 2; c1y = box1["y"] + box1["height"] / 2
+                    c2x = cand["x"] + cand["width"] / 2; c2y = cand["y"] + cand["height"] / 2
+                    if abs(c2x - c1x) + abs(c2y - c1y) > 40:
+                        box2 = cand
+                        break
+                time.sleep(0.08)
+            assert box2 is not None, f"중 mode target should jump after 4 taps: {box1}"
+            time.sleep(0.25)  # transition/animation settle
+            assert aud.evaluate("parseInt(document.getElementById('audClickCount').textContent, 10)") == 4, "one tap must count exactly once (no double fire)"
             host.wait_for_function("parseInt(document.querySelector('#hostStage .clicker-hero')?.textContent || '0', 10) > 0", timeout=3000)
+            host.screenshot(path=str(SHOTS / "host-bgm-clicker.png"))
+            aud.screenshot(path=str(SHOTS / "audience-clicker-390.png"))
             host.screenshot(path=str(SHOTS / "host-clicker.png"))
             aud.screenshot(path=str(SHOTS / "audience-clicker.png"))
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
             remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            host.wait_for_function("window.QRRecBGM.getState().mood === 'ended'", timeout=2500)
             c_res = remote.locator("#rmRoundResults").inner_text()
             assert "회" in c_res and "🏆 당첨" not in c_res and "+" not in c_res, f"remote clicker round result should show 1~5등 (no 당첨 badge/points): {c_res}"
             assert "+100" not in host.locator(".winners-strip").inner_text(), "host clicker winner strip should not show +점수"
@@ -416,6 +481,63 @@ def main():
             aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=2000)
             assert aud.locator("#chatDock").is_visible(), "chat dock should return after clicker ended"
             print("OK clicker ended: own rank card (", clicker_rank_text.replace("\n", " / "), ")")
+            print("OK 터치터치(중): 이동 타깃 4탭 후 점프 + 단일 탭 1회 인식 + BGM sprint + audience 390×844")
+
+            # 7b. 터치터치 난이도 하(고정 버튼) / 상(작은 타깃 + 💣 폭탄) — /join 390×844 렌더링 + 폭탄 페널티
+            remote.click('#rmClickerDiffRow .preset-chip[data-diff="하"]')
+            remote.wait_for_function("document.querySelector('#rmClickerDiffLabel').textContent.includes('하')", timeout=2000)
+            remote.click("#rmStart")
+            aud.wait_for_selector("#btnAudClick", timeout=7000)
+            aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=2000)
+            aud.wait_for_selector("#audCountdown", state="hidden", timeout=4000)
+            aud.wait_for_function("document.querySelector('#audClickDifficulty')?.textContent.includes('난이도 하')", timeout=2500)
+            easy_layout = aud.evaluate("""() => {
+              const b = document.getElementById('btnAudClick').getBoundingClientRect();
+              const a = document.getElementById('tapArena').getBoundingClientRect();
+              return { sw: document.documentElement.scrollWidth, iw: window.innerWidth,
+                arenaW: Math.round(a.width), arenaH: Math.round(a.height), btnW: Math.round(b.width), btnH: Math.round(b.height) };
+            }""")
+            assert easy_layout["sw"] <= easy_layout["iw"], f"하 layout overflow: {easy_layout}"
+            assert easy_layout["btnH"] >= 240, f"하(고정 버튼) should fill the arena/screen: {easy_layout}"
+            aud.locator("#btnAudClick").tap()
+            aud.locator("#btnAudClick").tap()
+            aud.wait_for_function("parseInt(document.querySelector('#audClickCount').textContent, 10) >= 2", timeout=2000)
+            time.sleep(0.3)
+            assert aud.evaluate("parseInt(document.getElementById('audClickCount').textContent, 10)") == 2, "하: single taps should count exactly once (no double fire)"
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=2500)
+
+            remote.click('#rmClickerDiffRow .preset-chip[data-diff="상"]')
+            remote.wait_for_function("document.querySelector('#rmClickerDiffLabel').textContent.includes('상')", timeout=2000)
+            remote.click("#rmStart")
+            aud.wait_for_selector("#tapArena .tap-bomb", timeout=7000)
+            aud.wait_for_selector("#audCountdown", state="hidden", timeout=4000)
+            aud.wait_for_function("document.querySelector('#audClickDifficulty')?.textContent.includes('난이도 상')", timeout=2500)
+            assert aud.locator("#tapArena .tap-bomb").count() == 2, "상 mode should render 2 bombs"
+            hard_layout = aud.evaluate("""() => {
+              const b = document.getElementById('btnAudClick').getBoundingClientRect();
+              const a = document.getElementById('tapArena').getBoundingClientRect();
+              return { sw: document.documentElement.scrollWidth, iw: window.innerWidth,
+                arenaW: Math.round(a.width), arenaH: Math.round(a.height), btnW: Math.round(b.width), btnH: Math.round(b.height) };
+            }""")
+            assert hard_layout["sw"] <= hard_layout["iw"], f"상 layout overflow: {hard_layout}"
+            assert hard_layout["btnW"] < easy_layout["btnW"] and hard_layout["btnW"] <= 160, f"상 target should be smaller than 하: {hard_layout}"
+            aud.screenshot(path=str(SHOTS / "audience-clicker-390-hard.png"))
+            aud.locator("#btnAudClick").tap()
+            aud.locator("#btnAudClick").tap()
+            aud.wait_for_function("parseInt(document.querySelector('#audClickCount').textContent, 10) >= 2", timeout=2000)
+            aud.locator(".tap-bomb").first.tap()
+            aud.wait_for_function("document.getElementById('audTapSpeed').textContent.includes('폭탄')", timeout=1500)
+            aud.wait_for_function("parseInt(document.querySelector('#audClickCount').textContent, 10) === 0", timeout=2000)
+            host.wait_for_function("Array.from(document.querySelectorAll('#hostStage .bar-row .br-val')).some(e => (e.textContent || '').trim() === '0회')", timeout=2500)
+            aud.screenshot(path=str(SHOTS / "audience-clicker-390-hard-bomb.png"))
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=2500)
+            print("OK 터치터치(하/상): 고정 버튼 풀스크린(>=240px) · 작은 타깃 + 💣 2개 · 폭탄 −2/0.9초 정지 · audience 390×844")
             print("OK 터치터치: audience taps reach host stage, remote mini stage bar race, result 1~5등 (no 당첨 badge/points), remote stop")
 
             # 8. ⭕❌ OX: 카테고리(6) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
@@ -509,6 +631,7 @@ def main():
             assert "START!" in remote.locator("#rmMiniStage").inner_text()
             aud.wait_for_selector("#btnOxO", timeout=7000)
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
+            host.wait_for_function("window.QRRecBGM.getState().mood === 'quiz'", timeout=4000)
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
             ox_layout = aud.evaluate("""() => {
@@ -797,9 +920,9 @@ def main():
                 assert time.monotonic() - t_rev >= 1.0, f"OX auto Q{qi} revealed suspiciously early"
                 assert host.locator(".ox-explain-box").count() == 1 and host.locator("#gsOxRankBoard").is_visible(), f"OX auto Q{qi} reveal UI missing"
                 ord_text = host.locator(".ox-order-line").inner_text()
-                assert "1번째" in ord_text and "초" in ord_text, f"OX auto Q{qi} reveal should show press order + response time: {ord_text}"
+                assert "1번째" in ord_text and "초" in ord_text and "+150P" in ord_text, f"OX auto Q{qi} reveal should show 1st +150P press order + response time: {ord_text}"
                 gains = host.locator("#gsOxRankBoard .orr-gain").all_inner_texts()
-                assert "+150P" in gains, f"OX auto Q{qi} 1st correct should get +150P: {gains}"
+                assert len(gains) >= 1 and all(g in ("+150P", "+120P", "+100P", "+80P", "+0P") for g in gains), f"OX auto Q{qi} rank board gains wrong: {gains}"
                 if qi < 3:
                     host.wait_for_selector(".gs-autonext-banner", timeout=2500)
                     host.wait_for_function(f"document.querySelector('.ox-deck-badge')?.textContent.includes('{qi + 1}/10') && !!document.querySelector('.game-stage:not(.gs-ended)')", timeout=9000)
@@ -1003,6 +1126,7 @@ def main():
             assert aud.evaluate("getComputedStyle(document.getElementById('chatDock')).display === 'none' && document.documentElement.scrollWidth <= window.innerWidth"), "decibel game mode layout wrong"
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#audCountdown", state="hidden", timeout=3000)
+            host.wait_for_function("window.QRRecBGM.getState().mood === 'mic'", timeout=3000)  # 마이크 게임: 짧은 인트로 후 BGM 정지
             remote.wait_for_selector("#rmMiniStage .rms-sound-hero", timeout=3000)
             assert "데시벨 배틀" in remote.locator("#rmMiniStage").inner_text()
             aud.locator("#btnDbTap").tap()

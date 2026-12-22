@@ -54,7 +54,7 @@ KOREAN_CHOSUNG = [
     "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
 ]
 GAMES = [
-    {"key": "clicker", "icon": "⚡", "name": "터치터치", "tag": "스피드", "desc": "10초·30초 또는 원하는 시간 동안 가장 빠르게 연타 배틀!", "color": "#facc15"},
+    {"key": "clicker", "icon": "⚡", "name": "터치터치", "tag": "스피드", "desc": "10초·30초 동안 제한 없이 연타! 난이도 하(고정)·중(이동 타깃)·상(작은 타깃+💣 폭탄)!", "color": "#facc15"},
     {"key": "ox", "icon": "⭕❌", "name": "OX 퀴즈", "tag": "퀴즈", "desc": "문제를 O/X로 맞히고 빠른 정답 보너스로 OX 포인트를 쌓아요! 탈락 없이 세트 끝까지!", "color": "#38bdf8"},
     {"key": "chosung", "icon": "🔤", "name": "초성 퀴즈", "tag": "퀴즈", "desc": "카테고리·난이도별 10문제 세트! 빠른 정답으로 초성 포인트를 쌓고 1~5등에 도전!", "color": "#fb923c"},
     {"key": "lucky", "icon": "🎲", "name": "럭키 드로우", "tag": "추첨", "desc": "접속자 중 추첨으로 행운의 주인공을 뽑아요!", "color": "#c084fc"},
@@ -69,6 +69,21 @@ GAMES = [
     {"key": "decibel", "icon": "📢", "name": "데시벨 배틀", "tag": "소리", "desc": "마이크로 가장 큰 소리를 내어 최고 데시벨 Top 5에 도전!", "color": "#e879f9"},
 ]
 GAME_MAP = {g["key"]: g for g in GAMES}
+CLICKER_DIFFICULTIES = ("하", "중", "상")
+CLICKER_DEFAULT_DIFFICULTY = "중"
+CLICKER_PENALTY_MAX = 3
+
+
+def normalize_clicker_difficulty(value: Any) -> str:
+    """터치터치 난이도(하/중/상) 정규화 — 알 수 없으면 기본 '중'."""
+    if isinstance(value, str):
+        v = value.strip()
+        if v in CLICKER_DIFFICULTIES:
+            return v
+        alias = {"low": "하", "easy": "하", "medium": "중", "normal": "중", "hard": "상", "high": "상"}
+        if v.lower() in alias:
+            return alias[v.lower()]
+    return CLICKER_DEFAULT_DIFFICULTY
 
 
 def now_ms() -> int:
@@ -171,7 +186,7 @@ class Hub:
 
         self.ui: dict = {
             "stageOnly": False, "qrBig": False, "freeBoard": False,
-            "danmakuOn": True, "soundOn": True, "clearDanmakuSeq": 0,
+            "danmakuOn": True, "soundOn": True, "bgmOn": True, "clearDanmakuSeq": 0,
         }
         self.timers: dict[str, asyncio.Task] = {}
         self._dirty = asyncio.Event()
@@ -697,7 +712,9 @@ class Hub:
                     rows.append({"clientId": cid, "name": p["name"], "team": p["team"], "count": count})
             rows.sort(key=lambda x: -x["count"])
             return {
-                "key": key, "duration": r["duration"], "startedAt": r["started_at"],
+                "key": key, "duration": r["duration"],
+                "clickerDifficulty": r.get("clicker_difficulty", CLICKER_DEFAULT_DIFFICULTY),
+                "startedAt": r["started_at"],
                 "endsAt": r["ends_at"], "rows": rows,
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             }
@@ -1175,7 +1192,7 @@ class Hub:
         err = self.require_host(client)
         if err:
             return err
-        for key in ("stageOnly", "qrBig", "freeBoard", "danmakuOn", "soundOn"):
+        for key in ("stageOnly", "qrBig", "freeBoard", "danmakuOn", "soundOn", "bgmOn"):
             if key in msg:
                 self.ui[key] = bool(msg[key])
         if msg.get("clearDanmaku"):
@@ -1455,9 +1472,12 @@ class Hub:
         changed = False
 
         if key == "clicker":
+            # 🤖 시연 참가자도 난이도에 맞춰 속도를 조절한다 (상한 없음).
+            bot_diff = r.get("clicker_difficulty", CLICKER_DEFAULT_DIFFICULTY)
+            bot_hi = 3 if bot_diff == "하" else (2 if bot_diff == "중" else 1)
             for cid in demo_ids:
                 if cid in r["counts"]:
-                    r["counts"][cid] = min(999, r["counts"].get(cid, 0) + rand_int(0, 3))
+                    r["counts"][cid] = r["counts"].get(cid, 0) + rand_int(0, bot_hi)
             changed = True
 
         elif key == "ox":
@@ -1811,8 +1831,10 @@ class Hub:
             except Exception:
                 duration = 10
             duration = int(clamp(duration, 5, 180))
+            difficulty = normalize_clicker_difficulty(cfg.get("clickerDifficulty", cfg.get("difficulty")))
             r = {
-                "key": "clicker", "duration": duration, "started_at": now,
+                "key": "clicker", "duration": duration,
+                "clicker_difficulty": difficulty, "started_at": now,
                 "ends_at": now + duration * 1000, "counts": {cid: 0 for cid in active_ids},
                 "active_ids": active_ids, "winners": [],
             }
@@ -2859,11 +2881,24 @@ class Hub:
 
         # ---------------- CLICKER
         if key == "clicker":
-            if atype != "click":
+            if atype not in ("click", "penalty"):
                 return {"ok": False, "message": "지원하지 않는 동작입니다."}
             if now > r["ends_at"]:
                 return {"ok": False, "message": "시간 종료!"}
-            r["counts"][cid] = min(999, r["counts"].get(cid, 0) + 1)
+            cur = r["counts"].get(cid, 0)
+            if not isinstance(cur, int) or isinstance(cur, bool) or cur < 0:
+                cur = 0
+            if atype == "penalty":
+                # 💣 상 난이도 폭탄 오터치 페널티 (자기 감점 — 1~3회만 허용)
+                try:
+                    amount = int(data.get("amount", 2))
+                except Exception:
+                    amount = 2
+                amount = int(clamp(amount, 1, CLICKER_PENALTY_MAX))
+                r["counts"][cid] = max(0, cur - amount)
+            else:
+                # 🚫 터치 수 상한 없음 — 시간 제한 안에서 무제한으로 증가한다.
+                r["counts"][cid] = cur + 1
             self.queue_broadcast()
             return {"ok": True, "count": r["counts"][cid]}
 

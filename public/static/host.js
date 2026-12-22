@@ -17,6 +17,8 @@
   let draftEditedSinceRound = false;
   let lastStageBoardSig = "";
   let lastRoundControlsHtml = "";
+  let lastLuckySig = "";
+  let lastLuckyWinners = 0;
   let boardMessages = [];
   let lastClearSeq = 0;
   let danmakuCount = 0;
@@ -32,8 +34,14 @@
 
   // Local drafts for game config (persisted so the MC's inputs survive reload)
   const DRAFT_KEY = "qrrec_host_draft_v1";
+  const CLICKER_DIFFS = ["하", "중", "상"];
+  function clickerDiffInfo(diff) {
+    if (diff === "하") return { name: "하", label: "하 · 고정 버튼", desc: "화면 가득한 고정 버튼을 한 손가락으로 연타! 기본 클래식 모드." };
+    if (diff === "상") return { name: "상", label: "상 · 작은 타깃 + 💣 폭탄", desc: "작은 타깃이 자주 이동! 💣 폭탄을 누르면 터치 −2 · 0.9초 정지!" };
+    return { name: "중", label: "중 · 이동 타깃", desc: "타깃이 4번 터치할 때마다 무작위로 이동! 빠를수록 타깃이 조금씩 작아져요." };
+  }
   let draft = {
-    clicker: { duration: 10 },
+    clicker: { duration: 10, clickerDifficulty: "중" },
     ox: { question: "", answer: "O", explain: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 10 },
     chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
@@ -47,9 +55,11 @@
       });
     }
   } catch (e) { /* ignore */ }
+  if (CLICKER_DIFFS.indexOf(draft.clicker.clickerDifficulty) < 0) draft.clicker.clickerDifficulty = "중";
   function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) {} }
 
   // AudioContext (created lazily on user gesture)
+  const BGM = window.QRRecBGM || null;
   let audioCtx = null;
   function ensureAudio() {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -60,9 +70,15 @@
     if (audioCtx.state === "suspended") audioCtx.resume().catch(function () {});
     return audioCtx;
   }
-  document.addEventListener("pointerdown", function () { ensureAudio(); }, { passive: true });
+  document.addEventListener("pointerdown", function () { ensureAudio(); if (BGM) BGM.unlock(); }, { passive: true });
 
   function soundOn() { return !state || !state.ui || state.ui.soundOn !== false; }
+
+  function updateBgmHint() {
+    if (!els || !els.bgmUnlockHint || !BGM) return;
+    const show = !!BGM.isEnabled() && !BGM.isUnlocked();
+    els.bgmUnlockHint.style.display = show ? "inline-flex" : "none";
+  }
 
   function sfxTone(ctx, freq, start, dur, type, vol, endFreq) {
     const osc = ctx.createOscillator();
@@ -145,7 +161,7 @@
     brandInput: $("brandInput"), liveCount: $("liveCount"), totalCount: $("totalCount"),
     headerClock: $("headerClock"), modeIndividual: $("modeIndividual"), modeTeam: $("modeTeam"),
     btnRemote: $("btnRemote"), btnDemo: $("btnDemo"), btnQr: $("btnQr"), btnBoard: $("btnBoard"), btnDanmaku: $("btnDanmaku"),
-    btnClearDanmaku: $("btnClearDanmaku"), btnSound: $("btnSound"), btnStageOnly: $("btnStageOnly"),
+    btnClearDanmaku: $("btnClearDanmaku"), btnSound: $("btnSound"), btnBgm: $("btnBgm"), bgmVolume: $("bgmVolume"), bgmUnlockHint: $("bgmUnlockHint"), btnStageOnly: $("btnStageOnly"),
     btnFullscreen: $("btnFullscreen"), btnStageExit: $("btnStageExit"),
     hostStage: $("hostStage"), danmakuLayer: $("danmakuLayer"), freeBoardLayer: $("freeBoardLayer"),
     countdownOverlay: $("countdownOverlay"),
@@ -272,6 +288,25 @@
       ensureAudio();
       rt.rpc("stage:ui", { soundOn: !(state && state.ui && state.ui.soundOn) }).catch(function (e) { toast(e.message, "err"); });
     });
+    if (els.btnBgm) els.btnBgm.addEventListener("click", function () {
+      if (BGM) BGM.unlock();
+      const cur = state && state.ui ? state.ui.bgmOn !== false : true;
+      rt.rpc("stage:ui", { bgmOn: !cur }).catch(function (e) { toast(e.message, "err"); });
+    });
+    if (els.bgmVolume && BGM) {
+      els.bgmVolume.value = String(Math.round(BGM.getVolume() * 100));
+      els.bgmVolume.addEventListener("input", function () {
+        BGM.setVolume(Number(els.bgmVolume.value) / 100);
+        updateBgmHint();
+      });
+      BGM.onChange(updateBgmHint);
+    }
+    if (els.bgmUnlockHint) els.bgmUnlockHint.addEventListener("click", function () {
+      ensureAudio();
+      if (BGM) BGM.unlock();
+      updateBgmHint();
+    });
+    updateBgmHint();
     els.btnStageOnly.addEventListener("click", function () {
       rt.rpc("stage:ui", { stageOnly: !(state && state.ui && state.ui.stageOnly) }).catch(function (e) { toast(e.message, "err"); });
     });
@@ -376,13 +411,24 @@
 
   // ------------------------------------------------------------------ connecting
   function connect() {
+    if (BGM) {
+      BGM.setStateProvider(function () {
+        if (!state) return null;
+        return {
+          game: state.activeGame || null, phase: state.phase, round: state.round || null,
+          countdownEndsAt: state.countdownEndsAt || null, now: serverNow(),
+        };
+      });
+    }
     rt.on("host:state", handleState);
     rt.on("connection", function (c) {
       if (!c.connected) toast("서버와 연결이 끊어졌어요. 재연결 중…", "warn", 2500);
     });
     rt.on("sfx", function (m) {
       if (!m || m.kind === "start" || m.kind === "join") return;
-      playSfx(m.kind === "correct" ? "gold" : m.kind);
+      const kind = m.kind === "correct" ? "gold" : m.kind;
+      playSfx(kind);
+      if (BGM) BGM.accent(kind);
     });
     rt.on("chat:message", addDanmaku);
     rt.on("board:new", function (m) {
@@ -430,6 +476,17 @@
     els.btnDemo.textContent = st.demoEnabled ? "🤖 시연 참가자 OFF" : "🤖 시연 참가자 ON";
     boardMessages = st.boardMessages || boardMessages;
 
+    // 🎲 럭키 드로우: 당첨 공이 배출될 때마다 BGM 팡파레 액센트
+    if (st.activeGame === "lucky" && st.round && !st.round.preview && st.phase === "playing") {
+      const lsig = String(st.round.startedAt || 0);
+      const wcNow = (st.round.winners || []).length;
+      if (lsig !== lastLuckySig) { lastLuckySig = lsig; lastLuckyWinners = wcNow; }
+      else if (wcNow > lastLuckyWinners) {
+        lastLuckyWinners = wcNow;
+        if (BGM) BGM.accent("gold");
+      }
+    }
+
     // Phase transition: countdown -> playing triggers a START! flash.
     if (prevPhase === "countdown" && st.phase === "playing") {
       startFlashUntil = Date.now() + 1150;
@@ -444,6 +501,7 @@
     renderSidebar();
     renderHostStage();
     updateCountdownOverlay();
+    updateBgmHint();
     prevPhase = st.phase;
     prevGame = st.activeGame;
   }
@@ -459,6 +517,11 @@
     els.btnDanmaku.textContent = ui.danmakuOn ? "💬 탄막 ON" : "💬 탄막 OFF";
     els.btnSound.classList.toggle("on", !!ui.soundOn);
     els.btnSound.textContent = ui.soundOn ? "🔊 효과음 ON" : "🔇 효과음 OFF";
+    const bgmOn = ui.bgmOn !== false;
+    els.btnBgm.classList.toggle("on", bgmOn);
+    els.btnBgm.textContent = bgmOn ? "🔊 BGM ON" : "🔇 BGM OFF";
+    if (BGM) BGM.setEnabled(bgmOn);
+    updateBgmHint();
     els.btnStageOnly.classList.toggle("on", !!ui.stageOnly);
 
     if (ui.clearDanmakuSeq !== lastClearSeq) {
@@ -723,7 +786,11 @@
       if (state.activeGame === "decibel") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.decibel.duration}초</b> · 최고 데시벨 Top 5 시상 · 마이크 또는 버튼 폴백.`);
       if (state.activeGame === "ox") parts.push(`기본 <b>10초</b> 타이머 · 난이도 <b>하/중/상</b> · 먼저 정답을 누른 순서대로 <b>1번째 +150P · 2번째 +120P · 3번째 +100P · 4번째 이후 +80P</b> · 오답/미응답 0P · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.oxAutoNext ? "ON" : "OFF"} — <b>탈락 없이</b> 모두가 10문제 세트 끝까지 OX 포인트로 겨뤄요!`);
       if (state.activeGame === "chosung") parts.push(`난이도 <b>하/중/상</b> · 빠른 정답 순으로 <b>1위 +150P · 2위 +120P · 3위 +100P · 그 외 +80P</b> · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.chosungAutoNext ? "ON" : "OFF"} — 모두가 10문제 세트 끝까지 초성 포인트로 겨뤄요!`);
-      if (state.activeGame === "clicker") parts.push(`현재 설정: <b>${(state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.clicker.duration}초</b>.`);
+      if (state.activeGame === "clicker") {
+        const durN = (state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.clicker.duration;
+        const diffNow = (state.phase !== "idle" && state.round && state.round.clickerDifficulty) || draft.clicker.clickerDifficulty || "중";
+        parts.push(`현재 설정: <b>${durN}초</b> · 난이도 <b>${escapeHtml(clickerDiffInfo(diffNow).label)}</b> · <b>터치 제한 없음 ∞</b> · 한 손가락 단일 탭만 인정.`);
+      }
       if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출.`);
       if (state.activeGame === "lucky") parts.push("당첨 공이 배출되는 순서대로 당첨! '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.");
       html = `<b>${g ? g.icon + " " + escapeHtml(g.name) : ""}</b> — ${parts.join(" ")}`;
@@ -801,6 +868,25 @@
     });
   }
 
+  function bindClickerDiffControl(rowId) {
+    const row = document.getElementById(rowId);
+    if (!row) return;
+    row.querySelectorAll(".preset-chip").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const diff = CLICKER_DIFFS.indexOf(b.dataset.diff) >= 0 ? b.dataset.diff : "중";
+        draft.clicker.clickerDifficulty = diff;
+        row.querySelectorAll(".preset-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+        const info = clickerDiffInfo(diff);
+        const nowEl = document.getElementById("clickerDiffNow");
+        if (nowEl) nowEl.textContent = info.label;
+        const noteEl = document.getElementById("clickerDiffNote");
+        if (noteEl) noteEl.textContent = info.desc;
+        saveDraft();
+        updateProgressNote();
+      });
+    });
+  }
+
   function renderConfigPanel(key) {
     const el = els.configPanel;
     if (!key) {
@@ -815,8 +901,17 @@
       <div class="config-desc">${escapeHtml(g.desc)}</div>`;
 
     if (key === "clicker") {
+      const cdiff = clickerDiffInfo(draft.clicker.clickerDifficulty || "중");
+      html += `<label class="field-label">🎯 터치터치 난이도 <b id="clickerDiffNow" style="color:var(--yellow)">${escapeHtml(cdiff.label)}</b></label>
+        <div class="preset-row" id="clickerDiffRow">
+          ${CLICKER_DIFFS.map(function (d) {
+            const info = clickerDiffInfo(d);
+            return `<button type="button" class="preset-chip ${cdiff.name === d ? "active" : ""}" data-diff="${d}">${escapeHtml(info.label)}</button>`;
+          }).join("")}
+        </div>
+        <div class="small muted" id="clickerDiffNote" style="margin-bottom:8px">${escapeHtml(cdiff.desc)}</div>`;
       html += durationControlHtml("clickerDur", [10, 30], draft.clicker.duration, 5, 180, "터치터치 시간");
-      html += `<div class="config-note">가장 많이 누른 <b>상위 5명(1~5등)</b>이 결과에 표시됩니다! <b>10초·30초</b> 프리셋 또는 직접 입력(5~180초)으로 설정하세요!</div>`;
+      html += `<div class="config-note">🚫 <b>터치 수 제한 없음(∞)</b> — 999에서 멈추지 않고 시간 동안 계속 올라가요! 한 손가락 <b>단일 탭</b>만 인정되며, 가장 많이 누른 <b>상위 5명(1~5등)</b>이 결과에 표시됩니다.</div>`;
     } else if (key === "ox") {
       html += Q.oxConfigHtml("ox", draft.ox);
       html += oxPointsBoxHtml();
@@ -844,7 +939,10 @@
     }
     el.innerHTML = html;
 
-    if (key === "clicker") bindDurationControl("clickerDur", draft.clicker, 5, 180);
+    if (key === "clicker") {
+      bindDurationControl("clickerDur", draft.clicker, 5, 180);
+      bindClickerDiffControl("clickerDiffRow");
+    }
     if (key === "balloon") bindDurationControl("balloonDur", draft.balloon, 5, 180);
     if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
     if (key === "ox") {
@@ -920,7 +1018,7 @@
     const key = state.activeGame;
     let cfg = {};
     const setDone = state.phase === "ended" && state.round && !state.round.preview && state.round.setComplete;
-    if (key === "clicker") cfg = { duration: draft.clicker.duration };
+    if (key === "clicker") cfg = { duration: draft.clicker.duration, clickerDifficulty: draft.clicker.clickerDifficulty || "중" };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
     else if (key === "ox") {
@@ -1093,7 +1191,9 @@
       timerHtml = defaultTimer();
       const rows = (r.rows || []).slice(0, 9);
       const max = Math.max(1, ...rows.map(function (x) { return x.count; }));
-      bodyHtml = `<div class="gs-center"><div class="clicker-hero">${max}<small>최고 클릭 수</small></div></div>
+      const cdiff = clickerDiffInfo(r.clickerDifficulty || "중");
+      bodyHtml = `<div class="clicker-meta-row"><span class="clicker-diff-tag">🎯 난이도 ${escapeHtml(cdiff.label)}</span><span class="clicker-cap-tag">∞ 터치 제한 없음</span></div>
+        <div class="gs-center"><div class="clicker-hero">${max}<small>최고 클릭 수</small></div></div>
         <div class="bar-board">${rows.length ? rows.map(function (x) {
           return `<div class="bar-row">
             <div class="br-name">${escapeHtml(x.name)} <span class="team-pill ${x.team === "B" ? "team-b" : "team-a"}">${teamName(x.team)}</span></div>

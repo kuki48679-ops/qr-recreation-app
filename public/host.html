@@ -30,6 +30,11 @@
       <button type="button" class="hdr-btn" id="btnBoard">📋 자유 보드</button>
       <button type="button" class="hdr-btn on" id="btnDanmaku">💬 탄막 ON</button>
       <button type="button" class="hdr-btn" id="btnClearDanmaku">🧹 탄막 지우기</button>
+      <button type="button" class="hdr-btn on" id="btnBgm">🔊 BGM ON</button>
+      <label class="bgm-vol-wrap" title="게임 배경음악 볼륨">
+        <span class="bgm-vol-ico">🎵</span>
+        <input type="range" id="bgmVolume" min="0" max="100" step="5" value="40" aria-label="BGM 볼륨">
+      </label>
       <button type="button" class="hdr-btn on" id="btnSound">🔊 효과음 ON</button>
       <button type="button" class="hdr-btn" id="btnStageOnly">🎬 무대만 보기</button>
       <button type="button" class="hdr-btn" id="btnFullscreen">⛶ 전체화면</button>
@@ -177,10 +182,13 @@
     </div>
   </div>
 
+  <button type="button" id="bgmUnlockHint" class="bgm-unlock-hint" style="display:none">🔊 소리 켜기 <small>배경음악·효과음</small></button>
+
   <div id="toast" class="toast-host"></div>
   <script src="/static/common.js"></script>
   <script src="/static/ox_bank.js"></script>
   <script src="/static/chosung_bank.js"></script>
+  <script src="/static/bgm.js"></script>
   <script src="/static/host.js"></script>
 </body>
 </html>

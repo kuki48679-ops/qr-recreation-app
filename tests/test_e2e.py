@@ -290,6 +290,50 @@ async def run_tests():
         await clicker_duration_case(999, 180)
         print("   OK: 터치터치 duration presets/custom — 30초, 5초(하한), 999→180초(상한) verified")
 
+        # 터치터치(clicker): 999 터치 제한 해제(1,200회+) + 난이도(하/중/상, 기본 중) 동기화 + 폭탄 페널티
+        print("5b) 터치터치 — 999 제한 해제(1,200회) + 난이도(하/중/상) + 폭탄 페널티 ...")
+        await remote.rpc("game:select", game="clicker")
+        await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "idle", label="clicker cap idle")
+        r = await remote.rpc("game:start", game="clicker", config={"duration": 30})
+        assert_true(r["ok"], r)
+        hst = await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "playing", timeout=6, label="clicker cap playing")
+        assert_true(hst["round"].get("clickerDifficulty") == "중", f"default clickerDifficulty should be 중: {hst['round'].get('clickerDifficulty')}")
+        await aud.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "playing" and (s.get("round") or {}).get("clickerDifficulty") == "중", timeout=2, label="aud clicker default difficulty")
+        for _ in range(1200):
+            r = await aud.rpc("game:action", action={"type": "click"})
+            assert_true(r["ok"], r)
+        assert_true(r["count"] == 1200, f"clicker count should pass 999 freely: {r}")
+        hst = await host.wait_state(lambda s: s["round"]["key"] == "clicker" and any(x["clientId"] == client_id and x["count"] == 1200 for x in s["round"]["rows"]), timeout=4, label="clicker 1200 counts on host")
+        await aud.wait_state(lambda s: any(x["clientId"] == client_id and x["count"] == 1200 for x in (s.get("round") or {}).get("rows", [])), timeout=2, label="aud sees 1200 counts")
+        # 폭탄 페널티(-2) 후에도 상한 없이 계속 증가
+        r = await aud.rpc("game:action", action={"type": "penalty", "amount": 2})
+        assert_true(r["ok"] and r["count"] == 1198, f"clicker penalty wrong: {r}")
+        r = await aud.rpc("game:action", action={"type": "penalty", "amount": 99})
+        assert_true(r["ok"] and r["count"] == 1195, f"penalty amount should clamp to 1..3: {r}")
+        for _ in range(5):
+            r = await aud.rpc("game:action", action={"type": "click"})
+        assert_true(r["ok"] and r["count"] == 1200, f"clicker should keep counting after penalty: {r}")
+        r = await remote.rpc("game:control", action="finish")
+        assert_true(r["ok"], r)
+        hst = await host.wait_state(lambda s: s["phase"] == "ended" and s["activeGame"] == "clicker", timeout=4, label="clicker cap ended")
+        wins = hst["round"].get("winners") or []
+        assert_true(len(wins) == 1 and wins[0].get("count") == 1200, f"clicker 1200 winner count wrong: {wins}")
+
+        async def clicker_diff_case(cfg, expected):
+            rr = await remote.rpc("game:start", game="clicker", config={"duration": 10, **cfg})
+            assert_true(rr["ok"], f"clicker diff start {cfg} failed: {rr}")
+            hs = await host.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "countdown" and (s.get("round") or {}).get("clickerDifficulty") == expected, timeout=2, label=f"clicker diff {cfg} host")
+            assert_true(hs["round"].get("clickerDifficulty") == expected, f"host clickerDifficulty wrong for {cfg}: {hs['round'].get('clickerDifficulty')}")
+            await aud.wait_state(lambda s: s["activeGame"] == "clicker" and s["phase"] == "countdown" and (s.get("round") or {}).get("clickerDifficulty") == expected, timeout=2, label=f"clicker diff {cfg} aud")
+            rr = await remote.rpc("game:control", action="finish")
+            assert_true(rr["ok"], rr)
+            await host.wait_state(lambda s: s["phase"] == "ended", timeout=2, label=f"clicker diff {cfg} ended")
+        await clicker_diff_case({"clickerDifficulty": "하"}, "하")
+        await clicker_diff_case({"clickerDifficulty": "상"}, "상")
+        await clicker_diff_case({"clickerDifficulty": "알수없음"}, "중")
+        await clicker_diff_case({}, "중")
+        print("   OK: 터치터치 999 제한 해제(1,200회·폭탄 후 재증가), 난이도 하/중/상 + 기본·알수없음→중 동기화 verified")
+
         # ------------------------------------------------------------ 6. Real player mechanics
         print("6) Real-player mechanics (OX, 초성, 눈감고 10초, 풍선 pop & timer expiry, 데시벨 mic/fallback) ...")
         # OX
