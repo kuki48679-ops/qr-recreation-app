@@ -664,27 +664,32 @@ def main():
             print("OK 터치터치(하/상): 고정 버튼 풀스크린(>=240px) · 작은 타깃 + 💣 2개 · 폭탄 −2/0.9초 정지 · audience 390×844")
             print("OK 터치터치: audience taps reach host stage, remote mini stage bar race, result 1~5등 (no 당첨 badge/points), remote stop")
 
-            # 8. ⭕❌ OX: 카테고리(6) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
+            # 8. ⭕❌ OX: 카테고리(7) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
             host_pick_game(host, "ox")
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('OX 문제 카테고리')", timeout=3000)
-            assert host.locator("#oxCatRow .ox-cat-pill").count() == 6, "host OX should list 6 categories"
+            assert host.locator("#oxCatRow .ox-cat-pill").count() == 7, "host OX should list 7 categories"
             bank_info = host.evaluate("""() => {
               const bank = window.QRRec.OX_BANK || [];
               return bank.map(c => {
                 const lv = { '하': 0, '중': 0, '상': 0 }; const ans = { O: 0, X: 0 };
-                (c.questions || []).forEach(q => { lv[q.level] = (lv[q.level] || 0) + 1; ans[q.answer] = (ans[q.answer] || 0) + 1; });
-                return { id: c.id, name: c.name, total: (c.questions || []).length, lv, ans,
+                const lvlAns = { '하': { O: 0, X: 0 }, '중': { O: 0, X: 0 }, '상': { O: 0, X: 0 } };
+                (c.questions || []).forEach(q => { lv[q.level] = (lv[q.level] || 0) + 1; ans[q.answer] = (ans[q.answer] || 0) + 1; if (lvlAns[q.level] && lvlAns[q.level][q.answer] != null) lvlAns[q.level][q.answer] += 1; });
+                return { id: c.id, icon: c.icon, name: c.name, total: (c.questions || []).length, lv, ans, lvlAns,
                   qs: (c.questions || []).map(q => q.q), bad: (c.questions || []).filter(q => !q.q || !"OX".includes(String(q.answer || "")) || !q.explain).length };
               });
             }""")
-            assert len(bank_info) == 6, f"OX_BANK should have 6 categories: {[b['id'] for b in bank_info]}"
+            assert len(bank_info) == 7, f"OX_BANK should have 7 categories: {[b['id'] for b in bank_info]}"
             assert all(b["id"] != "wonkwang" and "원광" not in b["name"] for b in bank_info), "원광대학교 category must be removed"
             for b in bank_info:
                 assert b["total"] == 30 and b["lv"] == {"하": 10, "중": 10, "상": 10}, f"OX category {b['id']} should have 30 questions (10/10/10): {b}"
                 assert b["ans"] == {"O": 15, "X": 15}, f"OX category {b['id']} should be balanced 15 O / 15 X: {b['ans']}"
                 assert b["bad"] == 0, f"OX category {b['id']} has invalid questions: {b['bad']}"
+            church = next(b for b in bank_info if b["id"] == "church")
+            assert church["name"] == "기독교·교회" and church["icon"] == "✝️", f"church category label/icon wrong: {church}"
+            assert church["lvlAns"] == {"하": {"O": 5, "X": 5}, "중": {"O": 5, "X": 5}, "상": {"O": 5, "X": 5}}, f"church category should be 5 O / 5 X per level: {church['lvlAns']}"
+            assert max(len(q) for q in church["qs"]) <= 38, f"church questions should stay <= 38 chars for big stage fit: {max(len(q) for q in church['qs'])}"
             all_qs = [q for b in bank_info for q in b["qs"]]
-            assert len(all_qs) == 180 and len(set(all_qs)) == 180, f"OX questions should be 180 unique: {len(all_qs)} / {len(set(all_qs))}"
+            assert len(all_qs) == 210 and len(set(all_qs)) == 210, f"OX questions should be 210 unique: {len(all_qs)} / {len(set(all_qs))}"
             rev = [q for q in all_qs if "거꾸로" in q or "뒤집" in q or "반대로" in q]
             assert len(rev) <= 1, f"OX bank should have at most 1 거꾸로/뒤집/반대로 question: {rev}"
             assert host.locator("#oxLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"], "host OX difficulty selector wrong"
@@ -714,12 +719,21 @@ def main():
                 assert f"난이도 {lv}" in host.locator(".ox-deck-info").inner_text(), host.locator(".ox-deck-info").inner_text()
             host.click('#oxLevelRow .ox-lv-pill[data-ox-lv="전체"]')
             host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('/10')", timeout=2500)
+            host.click('#oxCatRow .ox-cat-pill[data-ox-cat="church"]')
+            host.wait_for_function("document.querySelector('#oxCatRow .ox-cat-pill.active')?.dataset.oxCat === 'church'", timeout=2500)
+            assert host.locator("#oxDeckPills .ox-q-pill").count() == 10, "church category should give a 10-question deck"
+            assert "기독교·교회" in host.locator(".ox-deck-info").inner_text(), host.locator(".ox-deck-info").inner_text()
+            assert (host.locator("#oxQuestion").input_value() or "").strip() and (host.locator("#oxExplain").input_value() or "").strip()
             host.screenshot(path=str(SHOTS / "host-ox-config.png"))
             host_settings_close(host)
-            print("OK OX host: 6 categories × 30문제(하/중/상 각 10) · O/X 15:15 균형 · 중복 0 · 거꾸로 1개 이하 · 전체/하/중/상 10문제 덱, 10초 프리셋, 자동 다음 문제 ON, 포인트 초기화 버튼")
+            print("OK OX host: 7 categories × 30문제(하/중/상 각 10) · O/X 15:15 균형 · 중복 0 · 거꾸로 1개 이하 · 전체/하/중/상 10문제 덱, 10초 프리셋, 자동 다음 문제 ON, 포인트 초기화 버튼 · ✝️ 기독교·교회 30문제 추가")
 
-            assert remote.locator("#rmOxCatRow .ox-cat-pill").count() == 6, "remote OX should list 6 categories"
+            assert remote.locator("#rmOxCatRow .ox-cat-pill").count() == 7, "remote OX should list 7 categories"
             assert remote.locator('#rmOxCatRow .ox-cat-pill[data-ox-cat="wonkwang"]').count() == 0, "원광대학교 pill must be removed"
+            remote.click('#rmOxCatRow .ox-cat-pill[data-ox-cat="church"]')
+            remote.wait_for_function("document.querySelector('#rmOxCatRow .ox-cat-pill.active')?.dataset.oxCat === 'church'", timeout=2500)
+            assert remote.locator("#rmOxDeckPills .ox-q-pill").count() == 10, "remote church category should give a 10-question deck"
+            assert "기독교·교회" in remote.locator(".ox-deck-info").inner_text(), remote.locator(".ox-deck-info").inner_text()
             assert remote.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "remote OX config should not overflow horizontally on 390px"
             assert remote.locator("#rmOxLevelRow .ox-lv-pill").all_inner_texts() == ["전체", "하", "중", "상"]
             assert remote.locator("#rmOxDurPresets .preset-chip.active").inner_text() == "10초"
