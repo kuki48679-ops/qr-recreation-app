@@ -76,6 +76,130 @@ def host_pick_game(host, key):
     host.wait_for_function("document.body.classList.contains('settings-open')", timeout=2500)
 
 
+
+
+# ---------------------------------------------------------------------------
+# ⭕❌ OX 화면 맞춤(클리핑) 검증 헬퍼 — /host · /join · /remote
+# ---------------------------------------------------------------------------
+OX_HOST_FIT_JS = """() => {
+  const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: r.width, h: r.height }; };
+  const stage = document.querySelector('.stage-wrap');
+  const sr = stage.getBoundingClientRect();
+  const q = document.querySelector('.ox-question');
+  const body = document.querySelector('.gs-body');
+  const center = document.querySelector('.gs-ox-center');
+  const timer = document.querySelector('.gs-timer');
+  const grid = document.querySelector('.ox-grid');
+  const sides = Array.from(document.querySelectorAll('.ox-side')).map(rect);
+  const deckBadge = document.querySelector('.ox-deck-badge');
+  const rank = document.querySelector('#gsOxRankBoard');
+  const expl = document.querySelector('.ox-explain-box');
+  const out = [];
+  document.querySelectorAll('.game-stage .gs-ox-center *').forEach(e => {
+    const r = e.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && (r.top < sr.top - 1 || r.bottom > sr.bottom + 1 || r.left < sr.left - 1 || r.right > sr.right + 1)) {
+      out.push((e.className || e.tagName) + ':' + Math.round(r.top) + '-' + Math.round(r.bottom));
+    }
+  });
+  return {
+    vw: innerWidth, vh: innerHeight, stage: rect(stage),
+    q: rect(q), qText: q ? q.textContent : '', qScroll: q ? [q.scrollHeight, q.clientHeight] : null,
+    bodyScroll: body ? [body.scrollHeight, body.clientHeight] : null,
+    centerScroll: center ? [center.scrollHeight, center.clientHeight] : null,
+    timer: rect(timer), grid: rect(grid), sides, deck: deckBadge ? rect(deckBadge) : null,
+    rank: rank ? rect(rank) : null, expl: expl ? rect(expl) : null,
+    ended: !!document.querySelector('.game-stage.gs-ended'), out,
+  };
+}"""
+
+OX_AUD_FIT_JS = """() => {
+  const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: r.width, h: r.height }; };
+  const q = document.getElementById('audOxQuestion');
+  const card = document.querySelector('.ctrl-card');
+  return {
+    vw: innerWidth, vh: innerHeight, sw: document.documentElement.scrollWidth,
+    gameMode: document.body.classList.contains('aud-game-mode'),
+    cardScroll: card ? [card.scrollHeight, card.clientHeight] : null,
+    q: rect(q), qText: q ? q.textContent : '', qScroll: q ? [q.scrollHeight, q.clientHeight] : null,
+    O: rect(document.getElementById('btnOxO')), X: rect(document.getElementById('btnOxX')),
+    pts: rect(document.getElementById('audOxPointsBar')), rule: rect(document.querySelector('.aud-ox-point-rule')),
+    msg: rect(document.getElementById('audOxMsg')),
+  };
+}"""
+
+OX_REMOTE_FIT_JS = """() => {
+  const rect = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: r.width, h: r.height }; };
+  const s = document.getElementById('rmMiniStage');
+  const q = s ? s.querySelector('.rms-ox-q') : null;
+  const f = document.getElementById('rmForceNext');
+  return {
+    vw: innerWidth, vh: innerHeight, sw: document.documentElement.scrollWidth,
+    stage: rect(s), stageScroll: s ? [s.scrollHeight, s.clientHeight] : null,
+    q: rect(q), qText: q ? q.innerText : '', qScroll: q ? [q.scrollHeight, q.clientHeight] : null,
+    forceNext: rect(f), forceDisplay: f ? getComputedStyle(f).display : null,
+  };
+}"""
+
+
+def assert_ox_host_fit(host, vw, vh, q_text, phase):
+    m = host.evaluate(OX_HOST_FIT_JS)
+    tag = f"/host {vw}x{vh} {phase}"
+    assert m["vw"] == vw and m["vh"] == vh, f"{tag}: viewport not applied: {m['vw']}x{m['vh']}"
+    st = m["stage"]
+    assert m["q"] is not None and m["qText"].strip() == q_text, f"{tag}: longest question text mismatch: {m['qText']!r}"
+    boxes = [("question", m["q"]), ("timer", m["timer"]), ("ox-grid", m["grid"]), ("deck-badge", m["deck"]), ("rank-board", m["rank"])]
+    boxes += [(f"ox-side{i}", b) for i, b in enumerate(m["sides"])]
+    if phase == "ended":
+        boxes.append(("explain", m["expl"]))
+    for name, b in boxes:
+        assert b is not None and b["w"] > 0 and b["h"] > 0, f"{tag}: {name} not rendered: {b}"
+        assert b["top"] >= st["top"] - 1 and b["bottom"] <= st["bottom"] + 1, f"{tag}: {name} clipped outside stage: {b} vs stage {st}"
+        assert b["left"] >= st["left"] - 1 and b["right"] <= st["right"] + 1, f"{tag}: {name} clipped horizontally: {b} vs stage {st}"
+    assert m["qScroll"][0] <= m["qScroll"][1] + 1, f"{tag}: question text inner overflow: {m['qScroll']}"
+    assert m["bodyScroll"][0] <= m["bodyScroll"][1] + 1.5, f"{tag}: gs-body overflow (content clipped): {m['bodyScroll']}"
+    assert m["centerScroll"][0] <= m["centerScroll"][1] + 1.5, f"{tag}: gs-ox-center overflow (question pushed off): {m['centerScroll']}"
+    assert m["out"] == [], f"{tag}: elements clipped outside stage: {m['out'][:5]}"
+    assert m["ended"] == (phase == "ended"), f"{tag}: unexpected phase (ended={m['ended']})"
+
+
+def assert_ox_aud_fit(aud, vw, vh, q_text, phase):
+    m = aud.evaluate(OX_AUD_FIT_JS)
+    tag = f"/join {vw}x{vh} {phase}"
+    assert m["vw"] == vw and m["vh"] == vh, f"{tag}: viewport not applied: {m['vw']}x{m['vh']}"
+    assert m["sw"] <= m["vw"], f"{tag}: horizontal overflow: {m['sw']} > {m['vw']}"
+    if phase == "playing":
+        assert m["gameMode"], f"{tag}: audience should be in full-screen game mode"
+        assert m["q"] is not None and m["qText"].strip() == q_text, f"{tag}: longest question text mismatch: {m['qText']!r}"
+        assert m["q"]["top"] >= -1 and m["q"]["bottom"] <= vh + 1 and m["q"]["w"] > 0, f"{tag}: question clipped in viewport: {m['q']} (vh={vh})"
+        assert m["qScroll"][0] <= m["qScroll"][1] + 1, f"{tag}: question text inner overflow: {m['qScroll']}"
+        for name in ("O", "X"):
+            b = m[name]
+            assert b and b["w"] > 0 and b["top"] >= -1 and b["bottom"] <= vh + 1, f"{tag}: {name} button clipped: {b}"
+        for name in ("msg", "pts", "rule"):
+            b = m[name]
+            assert b and b["w"] > 0 and b["bottom"] <= vh + 1, f"{tag}: {name} clipped below viewport: {b}"
+        assert m["cardScroll"][0] <= m["cardScroll"][1] + 2, f"{tag}: audience stage needs scrolling (should fit without scroll): {m['cardScroll']}"
+    else:
+        assert not m["gameMode"], f"{tag}: audience should leave game mode after reveal"
+        layout = aud.evaluate("""() => { const c = document.querySelector('.aud-result-card'); return c ? [c.scrollWidth, c.clientWidth] : null; }""")
+        assert layout and layout[0] <= layout[1] + 1, f"{tag}: audience result card horizontal overflow: {layout}"
+        assert aud.locator("#audMyRank").is_visible(), f"{tag}: audience own rank card missing after reveal"
+
+
+def assert_ox_remote_fit(remote, vw, vh, q_text, phase):
+    m = remote.evaluate(OX_REMOTE_FIT_JS)
+    tag = f"/remote {vw}x{vh} {phase}"
+    assert m["sw"] <= m["vw"], f"{tag}: horizontal overflow: {m['sw']} > {m['vw']}"
+    st = m["stage"]
+    assert st is not None and st["w"] > 0, f"{tag}: mini stage missing"
+    assert m["q"] is not None and m["qText"].strip() == q_text, f"{tag}: mini-stage question mismatch: {m['qText']!r}"
+    assert m["q"]["top"] >= st["top"] - 1 and m["q"]["bottom"] <= st["bottom"] + 1, f"{tag}: question clipped inside mini stage: {m['q']} vs {st}"
+    assert m["q"]["left"] >= st["left"] - 1 and m["q"]["right"] <= st["right"] + 1, f"{tag}: question clipped horizontally in mini stage: {m['q']} vs {st}"
+    assert m["qScroll"][0] <= m["qScroll"][1] + 1, f"{tag}: mini-stage question inner overflow: {m['qScroll']}"
+    assert m["stageScroll"][0] <= m["stageScroll"][1] + 1, f"{tag}: mini stage overflow (hidden clipping): {m['stageScroll']}"
+    assert m["forceNext"] is not None and m["forceNext"]["w"] > 0 and m["forceNext"]["h"] > 0 and m["forceDisplay"] != "none", f"{tag}: #rmForceNext should be visible while OX deck is active: {m['forceNext']}"
+
+
 def main():
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(PORT), "--log-level", "warning"],
@@ -797,6 +921,23 @@ def main():
             ox_board_box = host.locator("#gsOxRankBoard").bounding_box()
             ox_stage_box = host.locator(".stage-wrap").bounding_box()
             assert ox_board_box and ox_stage_box and ox_board_box["y"] >= ox_stage_box["y"] and ox_board_box["y"] + ox_board_box["height"] <= ox_stage_box["y"] + ox_stage_box["height"] + 2, f"OX final board should be fully visible inside the stage: {ox_board_box} vs {ox_stage_box}"
+            # 🖥 1280×720(노트북·프로젝터)에서도 세트 완료 최종 1~5등 보드가 무대 안에 100% 들어오는지 확인
+            host.set_viewport_size({"width": 1280, "height": 720})
+            host.wait_for_timeout(280)
+            ox_final_720 = host.evaluate("""() => {
+              const stage = document.querySelector('.stage-wrap').getBoundingClientRect();
+              const center = document.querySelector('.gs-ox-center');
+              const out = [];
+              document.querySelectorAll('.game-stage .gs-ox-center *').forEach(e => {
+                const r = e.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && (r.top < stage.top - 1 || r.bottom > stage.bottom + 1 || r.left < stage.left - 1 || r.right > stage.right + 1)) out.push((e.className || e.tagName) + ':' + Math.round(r.top) + '-' + Math.round(r.bottom));
+              });
+              return { stage: [Math.round(stage.top), Math.round(stage.bottom)], center: center ? [center.scrollHeight, center.clientHeight] : null, out };
+            }""")
+            assert ox_final_720["center"][0] <= ox_final_720["center"][1] + 1.5, f"OX final 1280×720 center overflow: {ox_final_720}"
+            assert ox_final_720["out"] == [], f"OX final 1280×720 clipped elements: {ox_final_720['out'][:5]}"
+            host.set_viewport_size({"width": 1440, "height": 900})
+            host.wait_for_timeout(280)
             assert host.locator("#btnStart").inner_text() == "🔄 새 세트 시작!", host.locator("#btnStart").inner_text()
             remote.wait_for_selector("#rmMiniStage .rms-final-rank", timeout=3000)
             rm_final = remote.locator("#rmMiniStage").inner_text()
@@ -1262,6 +1403,109 @@ def main():
             assert "자유 보드 UI 테스트" in host.locator("#freeBoardLayer").inner_text()
             host.screenshot(path=str(SHOTS / "host-freeboard.png"))
             print("OK free board post from audience appears on host")
+
+            # 13. ⭕❌ OX 최장 문제 화면 맞춤(클리핑) 검증
+            #     /host 1280×720 · 1920×1080, /join 390×844 · 360×740 · 375×667, /remote 390×844
+            #     playing(진행 중) · ended(정답 공개+해설) 모두에서 문제·타이머·진행 배지·O/X 버튼·해설·순위 보드가 잘리지 않는지 확인
+            if host.evaluate("document.querySelector('#freeBoardLayer') && !document.querySelector('#freeBoardLayer').classList.contains('hidden')"):
+                host.click("#btnBoard")
+                host.wait_for_function("document.querySelector('#freeBoardLayer').classList.contains('hidden')", timeout=2500)
+            host.set_viewport_size({"width": 1280, "height": 720})
+            host.wait_for_timeout(200)
+            host_pick_game(host, "ox")
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('OX 문제 카테고리')", timeout=3000)
+            ox_longest = host.evaluate("""() => {
+              const bank = window.QRRec.OX_BANK || [];
+              let best = null;
+              bank.forEach(c => (c.questions || []).forEach(q => { if (!best || String(q.q).length > String(best.q).length) best = { q: q.q, explain: q.explain || '', answer: q.answer, catId: c.id, catName: c.name }; }));
+              return best;
+            }""")
+            assert ox_longest and len(ox_longest["q"]) >= 40, f"longest OX question missing: {ox_longest}"
+            ox_long_q = ox_longest["q"].strip()
+            print(f"OK OX 최장 문제({len(ox_long_q)}자, {ox_longest['catName']}): {ox_long_q}")
+            if "ON" in host.locator("#oxAutoNextBtn").inner_text():
+                host.click("#oxAutoNextBtn")
+                host.wait_for_function("document.querySelector('#oxAutoNextBtn')?.textContent.includes('OFF')", timeout=2500)
+            host.fill("#oxDurCustom", "60")
+            host.dispatch_event("#oxDurCustom", "change")
+            host.wait_for_function("document.querySelector('#oxDurCustom')?.value === '60'", timeout=2500)
+            host.click('#oxLevelRow .ox-lv-pill[data-ox-lv="전체"]')
+            host.wait_for_function("document.querySelector('.ox-deck-info')?.textContent.includes('/10')", timeout=2500)
+            host.click(f'#oxCatRow .ox-cat-pill[data-ox-cat="{ox_longest["catId"]}"]')
+            host.wait_for_selector("#oxDeckPills .ox-q-pill", timeout=2500)
+            ox_long_qi = None
+            for attempt in range(18):
+                if attempt > 0:
+                    host.click("#oxDeckShuffle")
+                    host.wait_for_timeout(120)
+                for i in range(10):
+                    host.click(f'#oxDeckPills .ox-q-pill[data-ox-qi="{i}"]')
+                    host.wait_for_function(f"document.querySelector('#oxDeckPills .ox-q-pill.active')?.dataset.oxQi === '{i}'", timeout=2500)
+                    if (host.locator("#oxQuestion").input_value() or "").strip() == ox_long_q:
+                        ox_long_qi = i
+                        break
+                if ox_long_qi is not None and ox_long_qi < 9:
+                    break  # 10/10(마지막 문제)면 세트 완료가 되어 ended 검증이 불가하므로 다시 섞음
+                ox_long_qi = None
+            assert ox_long_qi is not None, "longest OX question not found in deck after shuffles"
+            host_settings_close(host)
+            host.click("#btnStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            host.wait_for_function("document.querySelector('.ox-question')?.textContent === " + json.dumps(ox_long_q), timeout=3000)
+            aud.wait_for_selector("#btnOxO", timeout=6000)
+            aud.wait_for_function("document.getElementById('audOxQuestion')?.textContent === " + json.dumps(ox_long_q), timeout=3000)
+            remote.wait_for_function("(document.querySelector('#rmMiniStage .rms-ox-q')?.innerText || '').trim() === " + json.dumps(ox_long_q), timeout=3000)
+            # ── playing: /host 1280×720 · /join 390×844 (스크린샷) · /remote 390×844
+            assert_ox_host_fit(host, 1280, 720, ox_long_q, "playing")
+            assert_ox_aud_fit(aud, 390, 844, ox_long_q, "playing")
+            assert_ox_remote_fit(remote, 390, 844, ox_long_q, "playing")
+            host.screenshot(path=str(SHOTS / "host-ox-fit-1280.png"))
+            aud.screenshot(path=str(SHOTS / "audience-ox-fit-390.png"))
+            remote.evaluate("() => { const s = document.getElementById('rmMiniStageSection'); if (s) s.scrollIntoView({ block: 'start' }); }")
+            remote.wait_for_timeout(200)
+            remote.screenshot(path=str(SHOTS / "remote-ox-fit-390.png"))
+            print("OK OX 화면 맞춤: /host 1280×720 playing — 최장 문제·타이머·진행 배지·O/X 카드·순위 보드 무대 안에 100% 표시")
+            print("OK OX 화면 맞춤: /join 390×844 playing — 최장 문제·O/X 버튼·포인트 바 스크롤 없이 한 화면")
+            print("OK OX 화면 맞춤: /remote 390×844 playing — 미니 무대 질문 잘림 없음 + ⏭ 다음 문제 버튼 표시")
+            # ── /join 좁은 화면 360×740 · 375×667 (진행 중)
+            aud.set_viewport_size({"width": 360, "height": 740})
+            aud.wait_for_timeout(220)
+            assert_ox_aud_fit(aud, 360, 740, ox_long_q, "playing")
+            aud.set_viewport_size({"width": 375, "height": 667})
+            aud.wait_for_timeout(220)
+            assert_ox_aud_fit(aud, 375, 667, ox_long_q, "playing")
+            aud.set_viewport_size({"width": 390, "height": 844})
+            aud.wait_for_timeout(220)
+            print("OK OX 화면 맞춤: /join 360×740 · 375×667 playing — 최장 문제도 스크롤·잘림 없이 표시")
+            # ── /host 1920×1080 playing
+            host.set_viewport_size({"width": 1920, "height": 1080})
+            host.wait_for_timeout(280)
+            assert_ox_host_fit(host, 1920, 1080, ox_long_q, "playing")
+            print("OK OX 화면 맞춤: /host 1920×1080 playing — 무대 안에 100% 표시")
+            # ── 정답 공개(ended + 해설 + 순위)
+            remote.evaluate("() => { const b = document.getElementById('rmRevealBtn'); if (b && !b.disabled) b.click(); }")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            host.wait_for_selector(".ox-explain-box", timeout=2500)
+            aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=3000)
+            aud.wait_for_selector("#audMyRank", timeout=3000)
+            remote.wait_for_selector("#rmMiniStage .rms-explain", timeout=2500)
+            assert_ox_host_fit(host, 1920, 1080, ox_long_q, "ended")
+            assert_ox_aud_fit(aud, 390, 844, ox_long_q, "ended")
+            assert_ox_remote_fit(remote, 390, 844, ox_long_q, "ended")
+            host.set_viewport_size({"width": 1280, "height": 720})
+            host.wait_for_timeout(280)
+            assert_ox_host_fit(host, 1280, 720, ox_long_q, "ended")
+            host.screenshot(path=str(SHOTS / "host-ox-fit-1280-ended.png"))
+            for aw, ah in ((360, 740), (375, 667)):
+                aud.set_viewport_size({"width": aw, "height": ah})
+                aud.wait_for_timeout(180)
+                assert_ox_aud_fit(aud, aw, ah, ox_long_q, "ended")
+            aud.set_viewport_size({"width": 390, "height": 844})
+            aud.wait_for_timeout(180)
+            print("OK OX 화면 맞춤: ended(정답 공개+해설+순위) — /host 1920×1080·1280×720, /join 390×844·360×740·375×667, /remote 390×844 무대/화면 안에 모두 표시")
+            host.set_viewport_size({"width": 1440, "height": 900})
+            host.wait_for_timeout(200)
 
             host_ctx.close(); remote_ctx.close(); aud_ctx.close(); browser.close()
 
