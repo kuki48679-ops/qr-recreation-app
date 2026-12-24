@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 import qrcode
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 logger = logging.getLogger("qrrec")
@@ -3225,25 +3225,66 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="MC 송명인 QR 레크리에이션", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+# ---------------------------------------------------------------------------
+# 🔄 정적 자산 캐시 무효화 — HTML의 /static/style.css·*.js 에 ?v=<파일 mtime>을
+# 자동으로 붙여, CSS/JS를 고쳐 배포하면 브라우저가 옛 파일을 계속 쓰는 일이 없게 함.
+# (?v=가 붙은 요청은 오래 캐시해도 안전하고, 없는 요청은 no-cache로 재검증)
+# ---------------------------------------------------------------------------
+_STATIC_ASSET_RE = re.compile(r'((?:href|src)=")(/static/[A-Za-z0-9_./-]+\.(?:css|js))(")')
+
+
+def _asset_version(rel_path: str) -> str:
+    try:
+        st = (STATIC_DIR / rel_path).stat()
+        return f"{st.st_mtime_ns:x}"
+    except OSError:
+        return "0"
+
+
+def _render_page(filename: str) -> HTMLResponse:
+    html = (PUBLIC_DIR / filename).read_text(encoding="utf-8")
+
+    def _repl(m: re.Match) -> str:
+        url = m.group(2)
+        rel = url[len("/static/"):]
+        return f"{m.group(1)}{url}?v={_asset_version(rel)}{m.group(3)}"
+
+    html = _STATIC_ASSET_RE.sub(_repl, html)
+    return HTMLResponse(html, headers={
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+    })
+
+
+@app.middleware("http")
+async def static_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        if request.query_params.get("v"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 @app.get("/")
 async def audience_index():
-    return FileResponse(PUBLIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return _render_page("index.html")
 
 
 @app.get("/join")
 async def join_page():
-    return FileResponse(PUBLIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return _render_page("index.html")
 
 
 @app.get("/host")
 async def host_page():
-    return FileResponse(PUBLIC_DIR / "host.html", headers={"Cache-Control": "no-cache"})
+    return _render_page("host.html")
 
 
 @app.get("/remote")
 async def remote_page():
-    return FileResponse(PUBLIC_DIR / "remote.html", headers={"Cache-Control": "no-cache"})
+    return _render_page("remote.html")
 
 
 @app.get("/api/health")

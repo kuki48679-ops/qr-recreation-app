@@ -1950,23 +1950,28 @@ input:focus, select:focus, textarea:focus {
 @keyframes bgmHintPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.045); } }
 
 /* ==========================================================================
-   ⭕❌ OX 무대 자동 맞춤 (/host) — 1280×720 ~ 1920×1080에서 긴 문제(2~3줄)도
-   문제·타이머·O/X 카드·해설·포인트 순위가 무대 밖으로 잘리지 않도록 vh 기반 clamp + 안전 중앙 정렬
+   ⭕❌ OX 무대 (/host) — 문제는 크고 선명하게, O/X는 질문 아래 납작한 가로 바.
+   · vh(뷰포트)가 아니라 실제 무대 높이(cqh, .stage-wrap = container) 기준으로 스케일 →
+     헤더·컨트롤바가 커도 1280×600·1024×600·폰 세로/가로에서 문제가 위에서 잘리지 않음.
+   · 정렬은 flex-start(위 고정): 공간이 좁아도 가운데 정렬 때문에 위/아래로 밀려
+     잘리는 일이 없음. 넘치면 마지막 수단으로 무대 본문만 세로 스크롤.
    ========================================================================== */
+.stage-wrap { container-type: size; container-name: stage; }
+
 .game-stage[data-game="ox"] {
-  padding: clamp(8px, 1.3vh, 22px) clamp(14px, 2vw, 30px);
-  gap: clamp(4px, 0.9vh, 10px);
+  padding: clamp(5px, 1.6cqh, 20px) clamp(12px, 2vw, 30px);
+  gap: clamp(2px, 1cqh, 10px);
 }
-.game-stage[data-game="ox"] .gs-top { gap: 10px; }
-.game-stage[data-game="ox"] .gs-title { font-size: clamp(17px, min(2.2vw, 3.4vh), 36px); gap: 8px; }
-.game-stage[data-game="ox"] .gs-timer { font-size: clamp(22px, min(3.4vw, 5vh), 56px); }
-.game-stage[data-game="ox"] .gs-body { gap: 6px; overflow: hidden; }
+.game-stage[data-game="ox"] .gs-top { gap: 8px; }
+.game-stage[data-game="ox"] .gs-title { font-size: clamp(14px, min(2.2vw, 3.8cqh), 34px); gap: 8px; }
+.game-stage[data-game="ox"] .gs-timer { font-size: clamp(18px, min(3.4vw, 5.6cqh), 54px); }
+.game-stage[data-game="ox"] .gs-body { gap: clamp(2px, 0.8cqh, 8px); overflow: hidden; }
 /* OX 무대에서는 하단 요약 바가 무대 안의 정답·해설·순위와 중복이라 숨겨 세로 공간을 확보 */
 .game-stage[data-game="ox"] .gs-foot { display: none; }
 .game-stage[data-game="ox"] .gs-ox-center {
-  justify-content: center;
-  justify-content: safe center;
-  gap: clamp(3px, 0.85vh, 10px);
+  justify-content: flex-start;
+  padding-top: clamp(1px, 0.9cqh, 12px);
+  gap: clamp(3px, 1.15cqh, 14px);
   min-height: 0;
 }
 .game-stage[data-game="ox"] .gs-ox-center > * { flex: 0 0 auto; min-width: 0; }
@@ -1974,45 +1979,53 @@ input:focus, select:focus, textarea:focus {
 .game-stage[data-game="ox"] .ox-cat-badge,
 .game-stage[data-game="ox"] .ox-deck-badge,
 .game-stage[data-game="ox"] .ox-level-badge {
-  font-size: clamp(10px, 1.5vh, 15px);
+  font-size: clamp(10px, 1.7cqh, 15px);
   padding: 2px 9px;
 }
+
+/* 🎯 문제 카드 — 무대의 주인공 (크게·고대비 카드·무대 위쪽 고정) */
 .game-stage[data-game="ox"] .ox-question {
-  font-size: clamp(19px, min(4.4vw, 5.4vh), 60px);
-  line-height: 1.16;
+  font-size: clamp(21px, min(4.8vw, 13.8cqh), 96px);
+  line-height: 1.14;
   letter-spacing: -0.025em;
-  max-width: min(100%, 1180px);
+  max-width: min(100%, 1320px);
   overflow-wrap: anywhere;
   word-break: keep-all;
   text-wrap: balance;
+  margin: 0;
+  padding: clamp(5px, 1.5cqh, 20px) clamp(12px, 2.4vw, 40px);
+  border-radius: clamp(12px, 2.4cqh, 26px);
+  background: linear-gradient(150deg, rgba(0, 240, 255, 0.17), rgba(255, 214, 10, 0.10) 58%, rgba(255, 46, 147, 0.13));
+  border: 2px solid rgba(0, 240, 255, 0.55);
+  box-shadow: 0 0 30px rgba(0, 240, 255, 0.12), 0 8px 26px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: #fff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
 }
+
+/* ⭕❌ 질문 아래 컴팩트 가로 바 — 기존 세로 카드보다 세로 발자국 약 55~65% 축소 */
 .game-stage[data-game="ox"] .ox-grid {
-  max-width: min(100%, 820px);
-  gap: clamp(8px, 1.6vh, 22px);
+  max-width: min(100%, 640px);
+  gap: clamp(6px, 1.4vw, 20px);
 }
 .game-stage[data-game="ox"] .ox-side {
-  padding: clamp(4px, 1.3vh, 20px) clamp(8px, 1.4vw, 22px);
-  border-radius: clamp(14px, 2vh, 24px);
-  gap: 2px;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(6px, 1vw, 14px);
+  padding: clamp(2px, 0.6cqh, 9px) clamp(10px, 1.6vw, 20px);
+  border-radius: clamp(10px, 1.9cqh, 20px);
+  background: rgba(255, 255, 255, 0.065);
+  border-width: 2px;
 }
-.game-stage[data-game="ox"] .ox-side .mark {
-  font-size: clamp(38px, min(9vw, 13vh), 150px);
-}
-.game-stage[data-game="ox"] .ox-side .cnt {
-  font-size: clamp(15px, min(2.4vw, 3.2vh), 34px);
-}
-.game-stage[data-game="ox"] .reaction-sub {
-  font-size: clamp(12px, 2.2vh, 24px);
-  line-height: 1.2;
-}
+.game-stage[data-game="ox"] .ox-side .mark { font-size: clamp(24px, min(4vw, 11.2cqh), 76px); }
+.game-stage[data-game="ox"] .ox-side .cnt { font-size: clamp(14px, min(2.4vw, 4.4cqh), 32px); }
+
+.game-stage[data-game="ox"] .reaction-sub { font-size: clamp(12px, 2.6cqh, 22px); line-height: 1.2; }
 .game-stage[data-game="ox"] .ox-order-line { gap: 4px; }
-.game-stage[data-game="ox"] .ool-chip {
-  font-size: clamp(10px, 1.55vh, 15px);
-  padding: 1px 8px;
-}
+.game-stage[data-game="ox"] .ool-chip { font-size: clamp(10px, 2cqh, 16px); padding: 1px 8px; }
 .game-stage[data-game="ox"] .ox-explain-box {
   width: min(100%, 1040px);
-  font-size: clamp(11px, 1.85vh, 17px);
+  font-size: clamp(13px, 2.8cqh, 20px);
   padding: 4px 12px;
   margin-top: 0;
   line-height: 1.35;
@@ -2021,15 +2034,15 @@ input:focus, select:focus, textarea:focus {
 .game-stage[data-game="ox"] .gs-manualnext-banner,
 .game-stage[data-game="ox"] .gs-setdone-banner {
   padding: 3px 12px;
-  font-size: clamp(11px, 1.75vh, 18px);
+  font-size: clamp(11px, 1.9cqh, 18px);
 }
 .game-stage[data-game="ox"] .ox-rank-board {
   width: min(100%, 1080px);
   padding: 4px 10px 6px;
   gap: 3px;
 }
-.game-stage[data-game="ox"] .orb-head { font-size: clamp(10.5px, 1.55vh, 16px); }
-.game-stage[data-game="ox"] .orb-meta { font-size: clamp(9.5px, 1.3vh, 13px); }
+.game-stage[data-game="ox"] .orb-head { font-size: clamp(10.5px, 1.7cqh, 16px); }
+.game-stage[data-game="ox"] .orb-meta { font-size: clamp(9.5px, 1.4cqh, 13px); }
 .game-stage[data-game="ox"] .ox-rank-board:not(.final-rank-board) .orb-rows {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 3px 6px;
@@ -2039,63 +2052,128 @@ input:focus, select:focus, textarea:focus {
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  font-size: clamp(10.5px, 1.6vh, 15px);
+  font-size: clamp(10.5px, 1.75cqh, 15px);
 }
 .game-stage[data-game="ox"] .ox-rank-board .orr-name { flex: 1 1 auto; min-width: 0; }
 /* 반응시간은 바로 위 ox-order-line에 이미 표시되므로 무대 순위 보드에서는 중복 생략 */
 .game-stage[data-game="ox"] .ox-rank-board .orr-order { display: none; }
 
-/* OX 종료(정답 공개 + 해설 + 순위) — O/X 카드를 가로형으로 압축 */
-.game-stage[data-game="ox"].gs-ended .gs-ox-center { gap: clamp(2px, 0.7vh, 7px); }
+/* 정답 공개(ended + 해설 + 반응순서 + 순위) — 한 단계 압축하되 질문 카드는 유지 */
+.game-stage[data-game="ox"].gs-ended .gs-ox-center { gap: clamp(2px, 0.85cqh, 9px); padding-top: 0; }
 .game-stage[data-game="ox"].gs-ended .ox-question {
-  font-size: clamp(17px, min(3.4vw, 4.2vh), 38px);
+  font-size: clamp(17px, min(3.5vw, 9.4cqh), 54px);
   line-height: 1.14;
+  padding: clamp(3px, 0.9cqh, 10px) clamp(10px, 1.8vw, 24px);
 }
-.game-stage[data-game="ox"].gs-ended .ox-grid {
-  max-width: min(100%, 680px);
-  gap: clamp(6px, 1.2vh, 14px);
-}
-.game-stage[data-game="ox"].gs-ended .ox-side {
-  flex-direction: row;
-  justify-content: center;
-  gap: clamp(6px, 1.2vw, 14px);
-  padding: clamp(3px, 0.9vh, 10px) clamp(8px, 1.4vw, 16px);
-}
-.game-stage[data-game="ox"].gs-ended .ox-side .mark { font-size: clamp(30px, min(5.4vw, 7vh), 68px); }
-.game-stage[data-game="ox"].gs-ended .ox-side .cnt { font-size: clamp(14px, min(2.2vw, 2.8vh), 24px); }
+.game-stage[data-game="ox"].gs-ended .ox-grid { max-width: min(100%, 520px); gap: clamp(5px, 1vw, 14px); }
+.game-stage[data-game="ox"].gs-ended .ox-side { padding: clamp(2px, 0.45cqh, 6px) clamp(8px, 1.2vw, 14px); }
+.game-stage[data-game="ox"].gs-ended .ox-side .mark { font-size: clamp(20px, min(3vw, 8.4cqh), 48px); }
+.game-stage[data-game="ox"].gs-ended .ox-side .cnt { font-size: clamp(12px, min(1.9vw, 3.6cqh), 24px); }
 
 /* OX 세트 완료 — 최종 1~5등 보드 */
-.game-stage[data-game="ox"] .gs-final-mode { gap: clamp(3px, 0.8vh, 8px); }
-.game-stage[data-game="ox"] .gs-final-kicker { font-size: clamp(11px, 1.8vh, 18px); }
-.game-stage[data-game="ox"] .gs-final-title { font-size: clamp(20px, min(2.7vw, 4.6vh), 42px); }
-.game-stage[data-game="ox"] .final-rank-board { width: min(100%, 1000px); padding: 5px 12px 7px; gap: 3px; }
-.game-stage[data-game="ox"] .final-rank-board .orb-head { font-size: clamp(11px, 1.7vh, 18px); }
-.game-stage[data-game="ox"] .final-rank-board .orb-rows { grid-template-columns: 1fr; gap: 3px; }
+.game-stage[data-game="ox"] .gs-final-mode { gap: clamp(2px, 0.8cqh, 8px); }
+.game-stage[data-game="ox"] .gs-final-kicker { font-size: clamp(11px, 1.9cqh, 18px); }
+.game-stage[data-game="ox"] .gs-final-title { font-size: clamp(19px, min(2.7vw, 5cqh), 42px); }
+.game-stage[data-game="ox"] .final-rank-board { width: min(100%, 1000px); padding: clamp(3px, 0.9cqh, 7px) 12px; gap: 2px; }
+.game-stage[data-game="ox"] .final-rank-board .orb-head { font-size: clamp(10.5px, 1.8cqh, 18px); }
+.game-stage[data-game="ox"] .final-rank-board .orb-rows { grid-template-columns: 1fr; gap: 2px; }
 .game-stage[data-game="ox"] .final-rank-board .orr-row {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto auto;
-  padding: 3px 12px;
-  font-size: clamp(12px, min(1.6vw, 2.7vh), 24px);
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  padding: clamp(1px, 0.45cqh, 4px) 12px;
+  font-size: clamp(11px, min(1.6vw, 3cqh), 24px);
   gap: 6px;
 }
-.game-stage[data-game="ox"] .final-rank-board .orr-rank { font-size: clamp(13px, min(1.7vw, 2.8vh), 26px); }
-.game-stage[data-game="ox"] .final-rank-board .orr-total { font-size: clamp(12px, min(1.65vw, 2.7vh), 25px); }
-.game-stage[data-game="ox"] .final-rank-board .orr-correct { font-size: clamp(10px, 1.5vh, 15px); }
-.game-stage[data-game="ox"] .final-rank-board .orb-foot { font-size: clamp(9.5px, 1.4vh, 14px); }
+.game-stage[data-game="ox"] .final-rank-board .orr-rank { font-size: clamp(12px, min(1.7vw, 3.1cqh), 26px); }
+.game-stage[data-game="ox"] .final-rank-board .orr-total { font-size: clamp(11px, min(1.65vw, 3cqh), 25px); }
+.game-stage[data-game="ox"] .final-rank-board .orr-correct { font-size: clamp(10px, 1.6cqh, 15px); }
+.game-stage[data-game="ox"] .final-rank-board .orb-foot { font-size: clamp(9.5px, 1.5cqh, 14px); }
 
-/* 1280×720 같은 낮은 화면: 한 번 더 조여 어떤 내용 조합도 무대 안에 들어오게 */
-@media (max-height: 800px) {
-  .game-stage[data-game="ox"] .gs-ox-center { gap: clamp(2px, 0.6vh, 6px); }
-  .game-stage[data-game="ox"].gs-ended .gs-ox-center { gap: clamp(2px, 0.5vh, 5px); }
-  .game-stage[data-game="ox"] .ox-side .mark { font-size: clamp(32px, min(7vw, 11.5vh), 92px); }
-  .game-stage[data-game="ox"].gs-ended .ox-side .mark { font-size: clamp(26px, min(4.6vw, 6vh), 60px); }
-  .game-stage[data-game="ox"] .gs-title { font-size: clamp(16px, min(2.2vw, 3.2vh), 24px); }
-  .game-stage[data-game="ox"] .final-rank-board { padding: 4px 10px 5px; gap: 2px; }
-  .game-stage[data-game="ox"] .final-rank-board .orr-row { padding: 1px 10px; font-size: clamp(11px, 2.3vh, 20px); gap: 4px; }
-  .game-stage[data-game="ox"] .final-rank-board .orr-rank { font-size: clamp(12px, 2.5vh, 22px); }
-  .game-stage[data-game="ox"] .final-rank-board .orr-total { font-size: clamp(11px, 2.3vh, 20px); }
-  .game-stage[data-game="ox"] .final-rank-board .orb-foot { font-size: clamp(9px, 1.2vh, 12px); }
+/* 낮은 화면: 한 번 더 조여 어떤 내용 조합도 무대 안에 들어오게 */
+@media (max-height: 700px) {
+  .game-stage[data-game="ox"] .gs-ox-center { gap: clamp(2px, 0.9cqh, 8px); }
+  .game-stage[data-game="ox"].gs-ended .gs-ox-center { gap: clamp(2px, 0.7cqh, 6px); }
+  .game-stage[data-game="ox"] .ox-question { padding-top: clamp(3px, 1cqh, 10px); padding-bottom: clamp(3px, 1cqh, 10px); }
+  .game-stage[data-game="ox"] .gs-title { font-size: clamp(14px, min(2.2vw, 3.6cqh), 24px); }
+  .game-stage[data-game="ox"] .final-rank-board { padding: 3px 10px 4px; }
+  .game-stage[data-game="ox"] .final-rank-board .orr-row { padding: 0 10px; }
+  .game-stage[data-game="ox"] .gs-setdone-banner { padding: 2px 10px; }
 }
 
-/* /join OX 질문 — 아주 낮은 화면에서도 글자가 넘치지 않게 vh도 반영 (390×844·360×740은 기존 크기 유지) */
-.aud-body.aud-game-mode .aud-ox-question { font-size: clamp(18px, min(5.6vw, 3.6vh), 26px); line-height: 1.32; }
+/* 마지막 수단: 폰 세로·가로처럼 무대가 아주 작으면 질문·O/X는 맨 위에 그대로 보이고
+   해설·순위 등 남는 내용은 무대 본문 안에서 세로 스크롤로 100% 접근 가능 */
+@media (max-width: 720px), (max-height: 480px) {
+  .game-stage[data-game="ox"] .gs-body { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; overscroll-behavior: contain; }
+  /* 작은 무대에서는 ended/setComplete 글자를 한 단계 더 줄여 대부분 스크롤 없이도 들어오게 */
+  .game-stage[data-game="ox"].gs-ended .ox-question { font-size: clamp(15px, min(3.4vw, 6.6cqh), 24px); padding-top: 2px; padding-bottom: 2px; }
+  .game-stage[data-game="ox"].gs-ended .ox-side .mark { font-size: clamp(18px, min(2.8vw, 5.4cqh), 26px); }
+  .game-stage[data-game="ox"].gs-ended .gs-ox-center { gap: 2px; }
+  .game-stage[data-game="ox"].gs-ended .ool-chip { font-size: 10px; padding: 0 6px; }
+  .game-stage[data-game="ox"] .ox-rank-board .orr-row { padding: 1px 7px; }
+}
+
+/* ==========================================================================
+   📱 /host 작은 화면(폰 세로·가로 폰) — 헤더/컨트롤바/푸터를 압축해 무대에 높이를
+   최대한 내줌. 무대 안 OX 내용은 위의 cqh 규칙으로 실제 무대 크기에 맞춰 자동 축소.
+   ========================================================================== */
+@media (max-width: 720px) {
+  .host-header { gap: 5px; padding: 5px 8px; }
+  .brand-wrap { min-width: 0; max-width: none; flex: 1 1 120px; }
+  .brand-kicker { font-size: 8.5px; }
+  .brand-input { font-size: 14.5px; min-height: 22px !important; }
+  .header-stats { gap: 4px; }
+  .stat-chip { padding: 3px 7px; }
+  .stat-chip .label { font-size: 9px; }
+  .stat-chip b { font-size: 14px; }
+  .header-clock { display: none; }
+  .mode-toggle button { min-height: 28px; padding: 3px 8px; font-size: 11px; }
+  .header-actions { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; order: 4; padding-bottom: 1px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .header-actions::-webkit-scrollbar { display: none; }
+  .header-actions > * { flex-shrink: 0; }
+  .hdr-btn { min-height: 30px; padding: 4px 8px; font-size: 11px; }
+  .bgm-vol-wrap { height: 30px; padding: 0 6px; }
+  .bgm-vol-wrap input[type="range"] { width: 54px; }
+  .arcade-ticker { display: none; }
+  .host-controlbar { gap: 5px; padding: 4px 8px 3px; }
+  .hcb-game-btn { min-height: 34px; padding: 4px 10px; font-size: 12px; }
+  .hcb-current { padding: 4px 8px; }
+  .hcb-gname { font-size: 13px; max-width: 96px; }
+  .hcb-actions .btn { min-height: 34px; font-size: 12px; padding: 4px 10px; }
+  .host-shell { padding: 4px 6px; }
+  .host-footer { min-height: 0; padding: 4px 8px calc(4px + env(safe-area-inset-bottom)); gap: 8px; }
+  .host-footer .footer-join, .host-footer .chip-strip { display: none; }
+  .mini-qr { width: 38px; height: 38px; }
+  .stage-wrap { border-radius: 16px; }
+}
+@media (max-height: 480px) {
+  /* 가로 폰: 세로 공간이 250px 안팎이라 세트 완료 보드의 장식 줄을 덜어 핵심(제목·순위)이 들어오게 */
+  .game-stage[data-game="ox"] .gs-final-kicker { display: none; }
+  .game-stage[data-game="ox"] .final-rank-board .orb-foot { display: none; }
+  .game-stage[data-game="ox"] .gs-final-title { font-size: clamp(15px, min(2.7vw, 5cqh), 24px); }
+  .game-stage[data-game="ox"] .ox-question { font-size: clamp(18px, min(4.8vw, 9.8cqh), 34px); }
+  .arcade-ticker { display: none; }
+  .host-header { padding: 4px 8px; gap: 5px; }
+  .brand-kicker { display: none; }
+  .brand-input { font-size: 15px; min-height: 22px !important; }
+  .brand-wrap { min-width: 160px; }
+  .header-actions { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; order: 4; scrollbar-width: none; }
+  .header-actions::-webkit-scrollbar { display: none; }
+  .header-actions > * { flex-shrink: 0; }
+  .hdr-btn { min-height: 30px; padding: 4px 8px; font-size: 11px; }
+  .mode-toggle button { min-height: 28px; padding: 3px 8px; }
+  .host-controlbar { padding: 3px 8px 2px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .host-controlbar::-webkit-scrollbar { display: none; }
+  .host-controlbar > * { flex-shrink: 0; }
+  .hcb-actions { flex-wrap: nowrap; margin-left: 0; }
+  .hcb-game-btn { min-height: 32px; padding: 4px 10px; font-size: 12px; }
+  .hcb-actions .btn { min-height: 32px; font-size: 12px; padding: 4px 10px; }
+  .host-footer { display: none; }
+  .host-shell { padding: 4px 8px; }
+  .stage-wrap { border-radius: 14px; }
+}
+
+/* /join OX — 질문 박스를 더 크게, O/X 버튼은 84~108px 컴팩트 가로형(아이콘+인원) */
+.aud-body.aud-game-mode .aud-ox-question { font-size: clamp(21px, min(6.2vw, 4.4vh), 30px); line-height: 1.32; padding: 16px 14px; }
+.aud-body.aud-game-mode .ox-buttons { height: clamp(84px, 12.5vh, 108px); gap: 10px; margin-top: 8px; }
+.aud-body.aud-game-mode .ox-btn { flex-direction: row; gap: 8px; font-size: clamp(34px, 9.5vw, 52px); }
+.aud-body.aud-game-mode .ox-btn .ob-count { font-size: 15px; }
