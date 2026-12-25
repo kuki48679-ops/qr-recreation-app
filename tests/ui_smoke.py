@@ -1334,6 +1334,28 @@ def main():
             host.wait_for_function("window.QRRecBGM.getState().mood === 'mic'", timeout=3000)  # 마이크 게임: 짧은 인트로 후 BGM 정지
             remote.wait_for_selector("#rmMiniStage .rms-sound-hero", timeout=3000)
             assert "데시벨 배틀" in remote.locator("#rmMiniStage").inner_text()
+            # 🎤 마이크 허용 안내 카드 — 관객 폰(/join) 390×844 안에 깔끔히 보여야 함
+            aud.wait_for_selector("#audMicGuide", state="visible", timeout=3000)
+            guide_text = aud.locator("#audMicGuide").inner_text()
+            for kw in ["마이크 허용 방법", "허용", "아이폰(Safari)", "AA", "웹 사이트 설정", "안드로이드(Chrome)",
+                       "권한", "카톡", "다른 브라우저로 열기", "저장·녹음하지 않아요", "버튼으로 소리치기"]:
+                assert kw in guide_text, f"decibel mic guide missing '{kw}': {guide_text}"
+            assert aud.locator("#btnMicGuideToggle").is_hidden(), "mic guide toggle should stay hidden while guide auto-shows"
+            gfit = aud.evaluate("""() => {
+              const g = document.getElementById('audMicGuide');
+              const r = g.getBoundingClientRect();
+              const card = document.getElementById('controller');
+              return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, vw: innerWidth, vh: innerHeight,
+                       sw: document.documentElement.scrollWidth, cw: card.clientWidth, sh: card.scrollHeight, ch: card.clientHeight };
+            }""")
+            assert gfit["left"] >= -0.5 and gfit["right"] <= gfit["vw"] + 0.5, f"mic guide horizontal clipping: {gfit}"
+            assert gfit["top"] >= -0.5 and gfit["bottom"] <= gfit["vh"] + 0.5, f"mic guide clipped vertically at 390×844: {gfit}"
+            assert gfit["sw"] <= gfit["vw"], f"mic guide causes horizontal overflow: {gfit}"
+            aud.screenshot(path=str(SHOTS / "audience-decibel-guide-390.png"))
+            # 호스트 무대에도 한 줄 안내 배너
+            assert host.locator(".decibel-mic-tip").count() == 1, "host decibel mic tip banner missing"
+            host_tip = host.locator(".decibel-mic-tip").inner_text()
+            assert "허용" in host_tip and "다른 브라우저로 열기" in host_tip, f"host mic tip text wrong: {host_tip}"
             aud.locator("#btnDbTap").tap()
             aud.locator("#btnDbTap").tap()
             host.wait_for_function("parseInt(document.querySelector('#hostStage .decibel-max-num')?.textContent || '0', 10) > 0", timeout=3000)

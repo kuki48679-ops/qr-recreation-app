@@ -1764,6 +1764,7 @@
             <div class="decibel-scale"><div class="decibel-scale-needle" style="left:${needlePct}%"></div></div>
             <div class="decibel-scale-ticks"><span>30</span><span>50</span><span>70</span><span>90</span><span>110</span><span>120</span></div>
             <div class="decibel-hero-name">📢 가장 큰 소리로 Peak dB를 남기세요! <b style="color:var(--yellow)">Top 5 시상</b></div>
+            <div class="decibel-mic-tip">🎤 마이크 <b>'허용'</b> 눌러주세요 · 카톡은 <b>'다른 브라우저로 열기'</b></div>
           </div>
           ${rightPanel}
         </div>`;

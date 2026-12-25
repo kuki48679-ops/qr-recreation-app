@@ -191,9 +191,10 @@ async def run_tests():
         assert_true("score" not in player0, f"cumulative score should be removed from player: {player0}")
         await host.wait_state(lambda s: any(p["id"] == client_id for p in s["players"]), label="host sees real player")
         await aud.wait_state(lambda s: s["phase"] in ("idle", "countdown", "playing", "ended"), label="aud initial state")
-        assert_true(any(p["id"] == client_id for p in aud.st["players"]), "public state missing player")
-        assert_true(all("score" not in p for p in aud.st["players"]) and "leaderboard" not in aud.st,
-                    "public state should not expose cumulative score/leaderboard")
+        await aud.wait_state(lambda s: bool(s.get("me")) and s["me"]["id"] == client_id, label="aud me present")
+        assert_true("players" not in aud.st and "oxPoints" not in aud.st and "leaderboard" not in aud.st,
+                    "slim public state should not carry full players/points/leaderboard")
+        assert_true("score" not in aud.st["me"], "me should not expose cumulative score")
         await asyncio.sleep(0.25)
         print(f"   OK: joined as {player0['name']} · lotto ball #{player0['drawNumber']}")
 
@@ -260,7 +261,7 @@ async def run_tests():
             r = await aud.rpc("game:action", action={"type": "click"})
             assert_true(r["ok"], r)
         await host.wait_state(lambda s: s["round"]["key"] == "clicker" and any(x["clientId"] == client_id and x["count"] == 3 for x in s["round"]["rows"]), label="clicks counted")
-        await aud.wait_state(lambda s: s["phase"] == "playing" and any(x["clientId"] == client_id and x["count"] == 3 for x in s["round"]["rows"]), label="aud sees click count")
+        await aud.wait_state(lambda s: s["phase"] == "playing" and (s.get("my") or {}).get("count") == 3, label="aud sees click count")
         r = await remote.rpc("game:control", action="finish")
         assert_true(r["ok"], r)
         hst = await host.wait_state(lambda s: s["phase"] == "ended", label="clicker ended")
@@ -271,11 +272,12 @@ async def run_tests():
                     "host state should not carry cumulative scores after clicker")
         # reset controls
         await aud.wait_state(lambda s: s["phase"] == "ended", label="aud ended")
-        stg = aud.st["round"].get("standings")
+        aud_row = (aud.st.get("my") or {}).get("standing")
         assert_true(
-            isinstance(stg, list) and len(stg) == 1 and stg[0]["clientId"] == client_id
-            and stg[0]["rank"] == 1 and stg[0].get("count") == 3 and stg[0]["extra"] == "3회",
-            f"clicker public standings wrong: {stg}",
+            isinstance(aud_row, dict) and aud_row["clientId"] == client_id
+            and aud_row["rank"] == 1 and aud_row.get("count") == 3 and aud_row["extra"] == "3회"
+            and aud.st["round"].get("standingTotal") == 1 and "standings" not in aud.st["round"],
+            f"clicker public own standing wrong: {aud_row}",
         )
         r = await remote.rpc("game:winners:reset")
         assert_true(r["ok"], r)
@@ -314,7 +316,7 @@ async def run_tests():
             assert_true(r["ok"], r)
         assert_true(r["count"] == 1200, f"clicker count should pass 999 freely: {r}")
         hst = await host.wait_state(lambda s: s["round"]["key"] == "clicker" and any(x["clientId"] == client_id and x["count"] == 1200 for x in s["round"]["rows"]), timeout=4, label="clicker 1200 counts on host")
-        await aud.wait_state(lambda s: any(x["clientId"] == client_id and x["count"] == 1200 for x in (s.get("round") or {}).get("rows", [])), timeout=2, label="aud sees 1200 counts")
+        await aud.wait_state(lambda s: (s.get("my") or {}).get("count") == 1200, timeout=2, label="aud sees 1200 counts")
         # 폭탄 페널티(-2) 후에도 상한 없이 계속 증가
         r = await aud.rpc("game:action", action={"type": "penalty", "amount": 2})
         assert_true(r["ok"] and r["count"] == 1198, f"clicker penalty wrong: {r}")
@@ -389,12 +391,12 @@ async def run_tests():
         assert_true(hst["oxRanking"] and hst["oxRanking"][0]["clientId"] == client_id and hst["oxRanking"][0]["points"] == ox_gain,
                     f"ox ranking wrong: {hst['oxRanking']}")
         ast = await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", label="aud ox ended")
-        assert_true(ast["oxPoints"].get(client_id) == ox_gain and ast["oxRanking"][0]["clientId"] == client_id,
+        assert_true(ast["me"]["oxPoints"] == ox_gain and ast["me"]["oxRank"] == 1 and ast["oxRanking"][0]["clientId"] == client_id,
                     "public OX points/ranking missing")
-        assert_true(ast["round"]["pointsAwarded"].get(client_id) == ox_gain and ast["round"]["answers"][client_id].get("points") == ox_gain,
-                    f"public round points wrong: {ast['round'].get('pointsAwarded')}")
-        assert_true("P" in ast["round"]["standings"][0]["extra"] and "정답" in ast["round"]["standings"][0]["extra"],
-                    f"ox standings should include points: {ast['round']['standings']}")
+        assert_true(ast["my"]["points"] == ox_gain and ast["round"]["pointsAwarded"].get(client_id) == ox_gain,
+                    f"public round points wrong: {ast.get('my')}")
+        assert_true("P" in ast["my"]["standing"]["extra"] and "정답" in ast["my"]["standing"]["extra"],
+                    f"ox own standing should include points: {ast.get('my')}")
         assert_true("oxEliminatedIds" not in hst and "oxEliminatedIds" not in ast, "OX elimination fields must not exist (points mode)")
 
         # Chosung
@@ -426,11 +428,11 @@ async def run_tests():
         assert_true(hst["round"]["winners"][0]["clientId"] == client_id, "reaction winner wrong")
         assert_true(hst["round"]["stops"][client_id]["elapsed"] >= 3000, "reaction elapsed wrong")
         ast = await aud.wait_state(lambda s: s["activeGame"] == "reaction" and s["phase"] == "ended", timeout=3, label="aud reaction ended")
-        rstg = ast["round"].get("standings") or []
+        rrow = (ast.get("my") or {}).get("standing")
         assert_true(
-            len(rstg) == 1 and rstg[0]["clientId"] == client_id and rstg[0]["rank"] == 1
-            and rstg[0].get("elapsed", 0) >= 3.0 and "오차" in rstg[0]["extra"],
-            f"reaction standings wrong: {rstg}",
+            isinstance(rrow, dict) and rrow["clientId"] == client_id and rrow["rank"] == 1
+            and rrow.get("elapsed", 0) >= 3.0 and "오차" in rrow["extra"],
+            f"reaction own standing wrong: {rrow}",
         )
 
         # Balloon — configured 40s preset recorded
@@ -467,8 +469,8 @@ async def run_tests():
         assert_true("5초" in hst["round"]["summary"] and hst["round"]["winners"][0]["clientId"] == client_id, f"balloon time summary/winner wrong: {hst['round'].get('summary')}")
         assert_true(hst["round"]["pressure"]["ALL"] < 100, "balloon time expiry should stop before 100%")
         ast = await aud.wait_state(lambda s: s["activeGame"] == "balloon" and s["phase"] == "ended", label="aud balloon 5s ended")
-        bstg = ast["round"].get("standings") or []
-        assert_true(len(bstg) == 1 and bstg[0]["clientId"] == client_id and bstg[0]["rank"] == 1 and bstg[0].get("pumps") == 2, f"balloon standings wrong: {bstg}")
+        brow = (ast.get("my") or {}).get("standing")
+        assert_true(isinstance(brow, dict) and brow["clientId"] == client_id and brow["rank"] == 1 and brow.get("pumps") == 2, f"balloon own standing wrong: {brow}")
 
         # Decibel — real dB + fallback tap, then Top 1 with one real player
         await remote.rpc("game:select", game="decibel")
@@ -486,8 +488,8 @@ async def run_tests():
         hst = await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="decibel ended")
         assert_true(len(hst["round"]["winners"]) == 1 and abs(hst["round"]["winners"][0]["peakDb"] - 104.2) < 0.2 and "points" not in hst["round"]["winners"][0], f"decibel real winner wrong: {hst['round']['winners']}")
         ast = await aud.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="aud decibel ended")
-        dstg = ast["round"].get("standings") or []
-        assert_true(len(dstg) == 1 and dstg[0]["clientId"] == client_id and dstg[0]["rank"] == 1 and abs(dstg[0].get("peakDb", 0) - 104.2) < 0.2 and "dB" in dstg[0]["extra"], f"decibel standings wrong: {dstg}")
+        drow = (ast.get("my") or {}).get("standing")
+        assert_true(isinstance(drow, dict) and drow["clientId"] == client_id and drow["rank"] == 1 and abs(drow.get("peakDb", 0) - 104.2) < 0.2 and "dB" in drow["extra"], f"decibel own standing wrong: {drow}")
         print("   OK: OX, 초성 auto-end, 눈감고 10초 guard, 풍선 40초/pop & 5초 time-expiry, 데시벨 104.2 dB peak")
 
         # ------------------------------------------------------------ 7. Demo mode
@@ -529,10 +531,12 @@ async def run_tests():
                         f"{game} standings rows incomplete: {stg}")
             me_row = next((x for x in stg if x["clientId"] == client_id), None)
             assert_true(me_row is not None, f"{game} standings missing real player: {stg}")
-            ast = await aud.wait_state(lambda s: s["activeGame"] == game and s["phase"] == "ended" and s["round"].get("standings"), timeout=3, label=f"aud {game} standings")
-            aud_row = next((x for x in ast["round"]["standings"] if x["clientId"] == client_id), None)
+            ast = await aud.wait_state(lambda s: s["activeGame"] == game and s["phase"] == "ended" and (s.get("my") or {}).get("standing"), timeout=3, label=f"aud {game} standing")
+            aud_row = ast["my"]["standing"]
             assert_true(aud_row is not None and aud_row["rank"] == me_row["rank"] and aud_row["extra"] == me_row["extra"],
-                        f"{game} public standings mismatch: host={me_row} aud={aud_row}")
+                        f"{game} public own standing mismatch: host={me_row} aud={aud_row}")
+            assert_true("standings" not in ast["round"] and ast["round"].get("standingTotal") == len(stg),
+                        f"{game} public state should not carry full standings array: {list(ast['round'].keys())}")
             return hst
 
         # 1 clicker
@@ -750,7 +754,7 @@ async def run_tests():
             r = await remote.rpc("ox:reset_points")
             assert_true(r["ok"], r)
             hst = await host.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and all(v == 0 for v in (s.get("oxPoints") or {}).values()), label="ox reset_points host")
-            await aud.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and all(v == 0 for v in (s.get("oxPoints") or {}).values()), label="ox reset_points public")
+            await aud.wait_state(lambda s: s.get("oxRoundsPlayed") == 0 and (s.get("me") or {}).get("oxPoints") == 0 and "oxPoints" not in s, label="ox reset_points public")
             assert_true("초기화" in r.get("message", ""), f"ox reset_points message missing: {r}")
 
             # --- Round 3 (초기화 후 새 세트): 정답왕만 오답 → 0P, 나머지 정답 누적, 여전히 전원 참여 가능
@@ -807,7 +811,7 @@ async def run_tests():
                                   timeout=1.5, label="host reflects /api/leave immediately")
             await remote.wait_state(lambda s: s["connectedCount"] == 1 and any(p["id"] == cid_c and not p["connected"] for p in s["players"]),
                                     timeout=1.5, label="remote reflects /api/leave immediately")
-            await aud.wait_state(lambda s: s["connectedCount"] == 1 and any(p["id"] == cid_c and not p["connected"] for p in s["players"]),
+            await aud.wait_state(lambda s: s["connectedCount"] == 1 and "players" not in s,
                                  timeout=1.5, label="public reflects /api/leave immediately")
             assert_true(time.monotonic() - t0 < 1.5, "leave reflection should be immediate")
             print(f"   OK: /api/leave reflected on host/remote/public in {int((time.monotonic()-t0)*1000)}ms")
@@ -956,11 +960,11 @@ async def run_tests():
             assert_true("+150P" in rd["summary"] and "1번째 정답" in rd["summary"] and "초)" in rd["summary"],
                         f"ox summary should mention 1번째 정답 +150P and response time: {rd['summary']}")
             ast = await aud.wait_state(lambda s: s["activeGame"] == "ox" and s["phase"] == "ended", timeout=3, label="aud ox order ended")
-            stg = {row["clientId"]: row for row in (ast["round"].get("standings") or [])}
-            assert_true("1번째 정답" in stg[client_id]["extra"] and "+150P" in stg[client_id]["extra"] and "초" in stg[client_id]["extra"],
-                        f"ox standings extra should include order/time/points: {stg.get(client_id)}")
-            assert_true(ast["round"]["answers"][client_id].get("order") == 1 and "responseMs" in ast["round"]["answers"][client_id],
-                        f"public answer order/responseMs missing: {ast['round']['answers']}")
+            my_row = ast.get("my") or {}
+            assert_true("1번째 정답" in my_row["standing"]["extra"] and "+150P" in my_row["standing"]["extra"] and "초" in my_row["standing"]["extra"],
+                        f"ox own standing extra should include order/time/points: {my_row.get('standing')}")
+            assert_true(my_row.get("order") == 1 and "responseMs" in my_row,
+                        f"public answer order/responseMs missing: {my_row}")
             print(f"   OK: OX 먼저 누른 순서 점수 150/120/100/80 (+오답 0P) · correctOrder/반응시간 공개 확인")
         await host.wait_state(lambda s: s["connectedCount"] == 1, timeout=3, label="ox order extra players left")
 

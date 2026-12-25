@@ -718,6 +718,21 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 .decibel-meter-big .needle { position: absolute; top: -4px; bottom: -4px; width: 5px; background: #fff; border-radius: 4px; box-shadow: 0 0 14px #fff; transform: translateX(-50%); transition: left 0.08s linear; }
 .decibel-meter-labels { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--muted); font-weight: 700; margin-bottom: 9px; }
 .decibel-top-mini { display: flex; flex-direction: column; gap: 4px; margin-top: 9px; }
+/* 🎤 데시벨 게임 — 마이크 허용 안내 (관객 폰) & 무대 팁 (호스트) */
+.mic-guide { margin: 6px 0 8px; padding: 9px 11px 8px; border-radius: 14px; background: rgba(232,121,249,0.10); border: 1px solid rgba(232,121,249,0.42); color: #f2e9ff; font-size: 11.5px; font-weight: 700; line-height: 1.42; word-break: keep-all; overflow-wrap: anywhere; }
+.mic-guide .mg-title { font-family: var(--display); font-weight: 900; font-size: 14px; color: #ffe28a; margin-bottom: 5px; letter-spacing: -0.01em; }
+.mic-guide .mg-step { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 3px; }
+.mic-guide .mg-num { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%; background: rgba(255,226,138,0.9); color: #2a1533; font-family: var(--mono); font-size: 10.5px; font-weight: 900; }
+.mic-guide .mg-yes { display: inline-block; padding: 0 5px; border-radius: 5px; background: var(--green); color: #06291a; font-weight: 900; }
+.mic-guide .mg-os { margin: 3px 0 0; padding: 4px 7px; border-radius: 8px; background: rgba(255,255,255,0.07); font-size: 11px; line-height: 1.4; }
+.mic-guide .mg-os b { color: #ffe28a; font-weight: 900; }
+.mic-guide .mg-os b:first-child { color: #ffffff; margin-right: 2px; }
+.mic-guide .mg-safe { margin-top: 5px; font-size: 10.5px; color: #c9ffdc; font-weight: 800; }
+.mic-guide .mg-fallback { margin-top: 2px; font-size: 10.5px; color: #ffd6ea; font-weight: 800; }
+.mic-guide-toggle { width: 100%; margin: 2px 0 6px; min-height: 34px; border-radius: 10px; border: 1px solid rgba(232,121,249,0.45); background: rgba(232,121,249,0.10); color: #ffd9f5; font-size: 12px; font-weight: 800; }
+.aud-body.aud-game-mode .ctrl-card.mic-guide-open .decibel-top-mini { display: none; }
+.aud-cd-mictip { margin-top: 10px; padding: 7px 12px; border-radius: 99px; background: rgba(232,121,249,0.18); border: 1px solid rgba(232,121,249,0.5); color: #ffe0fb; font-size: 13px; font-weight: 800; }
+.decibel-mic-tip { margin-top: 3px; padding: 4px 10px; border-radius: 99px; background: rgba(232,121,249,0.16); border: 1px solid rgba(232,121,249,0.48); color: #ffe0fb; font-size: clamp(11px, 1.02vw, 15px); font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
 .decibel-mini-row { display: grid; grid-template-columns: 24px 1fr auto; gap: 6px; align-items: center; padding: 5px 8px; border-radius: 9px; background: rgba(255,255,255,0.05); font-size: 12px; font-weight: 800; }
 .decibel-mini-row .dmr-rank { font-family: var(--mono); color: var(--yellow); text-align: center; }
 .decibel-mini-row .dmr-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

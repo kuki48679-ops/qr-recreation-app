@@ -41,6 +41,16 @@ TOP_RESULTS_N = 5
 # 조용히 끊긴 모바일 연결을 빠르게 정리하기 위한 WebSocket 하트비트 (앱 레벨 ping/pong)
 WS_PING_INTERVAL_S = float(os.environ.get("WS_PING_INTERVAL", "10"))
 WS_PONG_TIMEOUT_S = float(os.environ.get("WS_PONG_TIMEOUT", "5"))
+# 느린/끊긴 모바일 소켓 하나가 방 전체 브로드캐스트를 막지 않도록 전송에 상한 시간을 둔다
+WS_SEND_TIMEOUT_S = float(os.environ.get("WS_SEND_TIMEOUT", "2.5"))
+# 관객 브로드캐스트 적응형 주기(초) — 접속자 수가 많을수록 묶어서 덜 보낸다 (터치 수 ack 는 즉시 별도 전송)
+BROADCAST_INTERVAL_SMALL_S = 0.055   # <= 80명
+BROADCAST_INTERVAL_MID_S = 0.10      # <= 200명
+BROADCAST_INTERVAL_LARGE_S = 0.15    # <= 350명
+BROADCAST_INTERVAL_XL_S = 0.20       # > 350명 (최대 ~5회/초)
+BROADCAST_INTERVAL_OVERRIDE_MS = int(os.environ.get("QRREC_BROADCAST_MS", "0"))
+# 관객 럭키 드로우 후보 목록은 화면 연출용이라 참가자가 많으면 균등 샘플만 보낸다
+AUDIENCE_LUCKY_SAMPLE_N = 64
 TEAM_NAMES = {"A": "레드팀", "B": "블루팀"}
 DEMO_NAMES = ["하늘", "바다", "구름", "별빛", "태양", "바람"]
 DEMO_CHATS = ["가자!! 🔥", "레드팀 화이팅!", "블루팀 가즈아!", "두구두구…", "👏👏👏", "와 대박!", "집중 집중…", "10초 간다!", "멍멍! 🐶", "🎉🎉"]
@@ -129,7 +139,7 @@ def shuffle(items: list) -> list:
 
 
 class Client:
-    __slots__ = ("ws", "role", "client_id", "send_lock", "alive")
+    __slots__ = ("ws", "role", "client_id", "send_lock", "alive", "busy")
 
     def __init__(self, ws: WebSocket, role: str):
         self.ws = ws
@@ -137,18 +147,46 @@ class Client:
         self.client_id: Optional[str] = None
         self.send_lock = asyncio.Lock()
         self.alive = True
+        self.busy = False  # 상태 브로드캐스트가 이 클라이언트로 전송 중인지
+
+    async def send_text(self, text: str, timeout: float = WS_SEND_TIMEOUT_S) -> bool:
+        if not self.alive:
+            return False
+        async with self.send_lock:
+            if not self.alive:
+                return False
+            try:
+                await asyncio.wait_for(self.ws.send_text(text), timeout)
+                return True
+            except Exception:
+                # 전송 타임아웃/오류 → 이 소켓은 죽은 것으로 보고 닫아 수신 루프가 정리하게 한다
+                self.alive = False
+                try:
+                    await self.ws.close(code=1013)
+                except Exception:
+                    pass
+                return False
 
     async def send(self, payload: dict) -> None:
         if not self.alive:
             return
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        async with self.send_lock:
-            if not self.alive:
-                return
-            try:
-                await self.ws.send_text(text)
-            except Exception:
-                self.alive = False
+        await self.send_text(text)
+
+    def offer_text(self, text: str, timeout: float = WS_SEND_TIMEOUT_S) -> bool:
+        """비차단 상태 브로드캐스트 — 이미 전송 중이면 이번 tick 은 건너뛰고 최신 상태로 자연 병합한다.
+        느린 LTE 소켓 하나가 broadcast_now() 전체를 기다리게 하지 않는다."""
+        if not self.alive or self.busy:
+            return False
+        self.busy = True
+        asyncio.create_task(self._offer_send(text, timeout))
+        return True
+
+    async def _offer_send(self, text: str, timeout: float) -> None:
+        try:
+            await self.send_text(text, timeout)
+        finally:
+            self.busy = False
 
 
 class Hub:
@@ -208,12 +246,25 @@ class Hub:
             self._broadcaster.cancel()
             self._broadcaster = None
 
+    def broadcast_interval_s(self) -> float:
+        """접속 관객 수에 따른 적응형 브로드캐스트 주기 (많을수록 묶어서 보냄)."""
+        if BROADCAST_INTERVAL_OVERRIDE_MS > 0:
+            return BROADCAST_INTERVAL_OVERRIDE_MS / 1000.0
+        n = len(self.audiences)
+        if n > 350:
+            return BROADCAST_INTERVAL_XL_S
+        if n > 200:
+            return BROADCAST_INTERVAL_LARGE_S
+        if n > 80:
+            return BROADCAST_INTERVAL_MID_S
+        return BROADCAST_INTERVAL_SMALL_S
+
     async def _broadcast_loop(self) -> None:
         try:
             while True:
                 await self._dirty.wait()
                 self._dirty.clear()
-                await asyncio.sleep(0.055)
+                await asyncio.sleep(self.broadcast_interval_s())
                 await self.broadcast_now()
         except asyncio.CancelledError:
             pass
@@ -245,7 +296,7 @@ class Hub:
             client = Client(ws, "audience")
             self.clients.add(client)
             self.audiences.add(client)
-            await client.send(self.public_state())
+            await self.send_audience_state(client)
 
         try:
             while True:
@@ -430,7 +481,7 @@ class Hub:
         """초성 퀴즈 세션 포인트 순위 (OX 와도 분리된 초성 전용 포인트)."""
         return self._points_ranking(self.chosung_points, self.chosung_correct_counts)
 
-    def base_state(self, now: int) -> dict:
+    def base_state(self, now: int, ox_rows: Optional[list] = None, cs_rows: Optional[list] = None) -> dict:
         connected = sum(1 for p in self.players.values() if p["connected"])
         return {
             "title": self.title,
@@ -450,12 +501,12 @@ class Hub:
             "drawnIds": [cid for cid in self.players if cid in self.drawn],
             "demoEnabled": self.demo_enabled,
             "oxPoints": self.ox_points_map(),
-            "oxRanking": self.ox_ranking(),
+            "oxRanking": ox_rows if ox_rows is not None else self.ox_ranking(),
             "oxRoundsPlayed": self.ox_rounds_played,
             "oxAutoNext": bool(self.ox_auto_next),
             "autoNextDelayMs": AUTO_NEXT_DELAY_MS,
             "chosungPoints": self.chosung_points_map(),
-            "chosungRanking": self.chosung_ranking(),
+            "chosungRanking": cs_rows if cs_rows is not None else self.chosung_ranking(),
             "chosungRoundsPlayed": self.chosung_rounds_played,
             "chosungAutoNext": bool(self.chosung_auto_next),
         }
@@ -468,9 +519,9 @@ class Hub:
                 rd["standings"] = standings
         return rd
 
-    def host_state(self, now: Optional[int] = None) -> dict:
+    def host_state(self, now: Optional[int] = None, ox_rows: Optional[list] = None, cs_rows: Optional[list] = None) -> dict:
         now = now or now_ms()
-        st = self.base_state(now)
+        st = self.base_state(now, ox_rows=ox_rows, cs_rows=cs_rows)
         st["type"] = "host:state"
         st["round"] = self.state_round(now, host=True)
         st["winnersHistory"] = self.winners_history[-80:]
@@ -478,7 +529,395 @@ class Hub:
         st["ui"] = dict(self.ui)
         return st
 
+    # ------------------------------------------------------------------ /join(관객) 초경량 상태
+    def audience_shared_state(self, now: int, ox_rows: list[dict], cs_rows: list[dict],
+                              round_shared: Optional[dict]) -> dict:
+        """모든 관객에게 똑같이 보내는 공용 부분 — 한 번만 직렬화한다.
+
+        전체 players 배열, oxPoints/chosungPoints 맵, 전체 oxRanking/chosungRanking,
+        라운드의 전체 참가자별 맵은 포함하지 않는다(필요한 건 각자 personal `me`/`my`로).
+        """
+        return {
+            "type": "public:state",
+            "title": self.title,
+            "mode": self.mode,
+            "activeGame": self.active_game,
+            "phase": self.phase,
+            "countdownEndsAt": (self.round.get("countdown_ends_at") if (self.phase == "countdown" and self.round) else None),
+            "config": {
+                "winnerCount": self.config["winner_count"],
+                "excludeWinners": self.config["exclude_winners"],
+            },
+            "connectedCount": sum(1 for p in self.players.values() if p["connected"]),
+            "totalParticipants": len(self.seen_clients),
+            "playerCount": len(self.players),
+            "serverTime": now,
+            "drawnCount": len(self.drawn),
+            "demoEnabled": self.demo_enabled,
+            "oxRanking": ox_rows[:5],
+            "oxRoundsPlayed": self.ox_rounds_played,
+            "oxAutoNext": bool(self.ox_auto_next),
+            "autoNextDelayMs": AUTO_NEXT_DELAY_MS,
+            "chosungRanking": cs_rows[:5],
+            "chosungRoundsPlayed": self.chosung_rounds_played,
+            "chosungAutoNext": bool(self.chosung_auto_next),
+            "round": round_shared,
+        }
+
+    def audience_round_shared(self, now: int, standings_map: dict, standing_total: int) -> tuple[Optional[dict], dict]:
+        """관객용 가벼운 라운드(공용 정보) + 개인화에 필요한 컨텍스트를 반환한다."""
+        r = self.round
+        ctx: dict = {"standings": standings_map}
+        if not r:
+            return None, ctx
+        if r.get("preview"):
+            return {"key": r.get("key"), "preview": True}, ctx
+        key = r.get("key")
+        ended = self.phase == "ended"
+        out: dict = {"key": key}
+
+        if key == "clicker":
+            counts = r.get("counts", {})
+            order = self.ranked_players(counts)
+            ctx["clicker_rank"] = {cid: i + 1 for i, cid in enumerate(order)}
+            ctx["clicker_counts"] = counts
+            out.update({
+                "duration": r["duration"],
+                "clickerDifficulty": r.get("clicker_difficulty", CLICKER_DEFAULT_DIFFICULTY),
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "ox":
+            counts = {"O": 0, "X": 0}
+            for ans in r["answers"].values():
+                counts[ans["choice"]] = counts.get(ans["choice"], 0) + 1
+            revealed = bool(r["revealed"])
+            awarded_pts = r.get("points_awarded", {}) or {}
+            order_rows = r.get("correct_order_rows", []) or []
+            top_rows = order_rows[:10]
+            out.update({
+                "question": r["question"],
+                "correctOrder": (top_rows if revealed else []),
+                "answer": r["answer"] if revealed else None,
+                "explain": r.get("explain", "") if revealed else None,
+                "category": r.get("category", ""), "level": r.get("level", ""),
+                "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "hasNext": bool(r.get("has_next")),
+                "nextPos": ((int(r.get("deck_pos") or 0) + 1) if r.get("has_next") else 0),
+                "duration": r.get("duration", 10),
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "revealed": revealed, "counts": counts,
+                "answeredCount": len(r["answers"]),
+                "pointsAwarded": ({row["clientId"]: int(row.get("points", 0)) for row in top_rows} if revealed else {}),
+                "maxQuestionPoints": 150,
+                "autoNext": bool(r.get("auto_next")),
+                "autoNextAt": (r.get("auto_next_at") if (revealed and r.get("auto_next_at")) else None),
+                "setComplete": bool(r.get("set_complete")),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+            ctx["ox"] = {
+                "answers": r["answers"],
+                "order_map": {row["clientId"]: row for row in order_rows},
+                "awarded": awarded_pts, "answer": r["answer"], "revealed": revealed,
+            }
+
+        elif key == "chosung":
+            revealed = bool(r["revealed"])
+            c_pts = r.get("points_awarded", {}) or {}
+            c_order_rows = []
+            for i, cid in enumerate(r.get("correct_order", []) or []):
+                sub = r["submissions"].get(cid) or {}
+                resp = max(0.0, (float(sub.get("at", r["started_at"])) - float(r["started_at"])) / 1000.0)
+                p = self.players.get(cid)
+                c_order_rows.append({
+                    "clientId": cid, "name": p["name"] if p else "",
+                    "order": i + 1, "responseMs": int(round(resp * 1000)),
+                    "points": int(c_pts.get(cid, 0)),
+                })
+            top_rows = c_order_rows[:10]
+            out.update({
+                "chosung": r["chosung"], "hint": r["hint"],
+                "answer": r["answer"] if revealed else None,
+                "correctOrder": (top_rows if revealed else []),
+                "category": r.get("category", ""), "level": r.get("level", ""),
+                "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "hasNext": bool(r.get("has_next")),
+                "nextPos": ((int(r.get("deck_pos") or 0) + 1) if r.get("has_next") else 0),
+                "duration": r.get("duration", 15),
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "revealed": revealed,
+                "submittedCount": len(r["submissions"]),
+                "correctCount": len(r["correct_order"]),
+                "pointsAwarded": ({row["clientId"]: int(row.get("points", 0)) for row in top_rows} if revealed else {}),
+                "maxQuestionPoints": 150,
+                "autoNext": bool(r.get("auto_next")),
+                "autoNextAt": (r.get("auto_next_at") if (revealed and r.get("auto_next_at")) else None),
+                "setComplete": bool(r.get("set_complete")),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+            ctx["chosung"] = {
+                "submissions": r["submissions"], "revealed": revealed,
+                "awarded": c_pts, "correct_ids": {cid: True for cid in (r.get("correct_order") or [])},
+            }
+
+        elif key == "lucky":
+            chosen_records = r.get("chosen_records", [])
+            if ended:
+                revealed = r.get("winners", [])
+            else:
+                elapsed = now - r["started_at"]
+                k = sum(1 for rel in r.get("reveal_times", []) if elapsed >= rel)
+                revealed = [
+                    {
+                        "clientId": c.get("id"), "name": c.get("name"), "team": c.get("team"),
+                        "drawNumber": c.get("drawNumber"), "revealed": True,
+                    }
+                    for c in chosen_records[:k]
+                ]
+            cands = r["candidates"]
+            cand_count = len(cands)
+            if cand_count > AUDIENCE_LUCKY_SAMPLE_N:
+                # 화면 연출용 후보(최대 14개 공만 그려짐) — 전체 500명 목록 대신 균등 샘플만 보낸다
+                step = cand_count / AUDIENCE_LUCKY_SAMPLE_N
+                cands = [cands[int(i * step)] for i in range(AUDIENCE_LUCKY_SAMPLE_N)]
+            out.update({
+                "candidates": cands, "candidateCount": cand_count,
+                "totalWinners": len(chosen_records),
+                "firstDrawMs": r.get("first_draw_ms", 2500),
+                "drawInterval": r.get("draw_interval", 1900),
+                "revealTimes": r.get("reveal_times", []),
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "winners": revealed, "summary": r.get("summary", ""),
+            })
+
+        elif key == "balloon":
+            ctx["balloon_pumps"] = r["pumps"]
+            out.update({
+                "duration": r["duration"], "startedAt": r["started_at"],
+                "endsAt": r["ends_at"], "teamMode": r["team_mode"],
+                "pressure": r["pressure"], "popped": r["popped"],
+                "poppedBy": r.get("popped_by"), "poppedByName": r.get("popped_by_name"),
+                "poppedTeam": r.get("popped_team"), "winningTeam": r.get("winning_team"),
+                "endReason": r.get("end_reason"),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "reaction":
+            ctx["reaction_stops"] = r["stops"]
+            out.update({
+                "startedAt": r["started_at"], "hideAt": r["hide_at"],
+                "targetMs": 10000, "deadlineAt": r["deadline_at"],
+                "stoppedCount": len(r["stops"]),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "stroop":
+            ctx["stroop_progress"] = r["progress"]
+            out.update({
+                "total": r["total"], "startedAt": r["started_at"],
+                "endsAt": r["ends_at"],
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "race":
+            prog_list = []
+            for i, rc in enumerate(r["racers"]):
+                prog = 1.0 if ended else self.race_progress(r, rc, i, now)
+                prog_list.append((rc["client_id"], round(prog, 4), rc["lane"]))
+            ranked = sorted(prog_list, key=lambda item: -item[1])
+            ctx["race_rank"] = {cid: i + 1 for i, (cid, _, _) in enumerate(ranked)}
+            ctx["race_prog"] = {cid: (prog, lane) for cid, prog, lane in prog_list}
+            out.update({
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "duration": r.get("duration"),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "dog":
+            ctx["dog_levels"] = r["levels"]
+            out.update({
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "kart":
+            ctx["kart_players"] = r["players"]
+            out.update({
+                "teamMode": r["team_mode"], "startedAt": r["started_at"],
+                "endsAt": r["ends_at"],
+                "winningTeam": r.get("winning_team"),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "snowball":
+            ctx["snowball"] = (r["throws"], r["scores"])
+            out.update({
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "maxThrows": r["max_throws"], "targetPeriod": r["target_period"],
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "bowling":
+            ctx["bowl_players"] = r["players"]
+            out.update({
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "decibel":
+            peaks = r["peaks"]
+            # 관객 화면의 TOP 5 미니 목록은 이름이 필요하므로 상위 5명만 이름과 함께 보낸다
+            top = []
+            for cid, pk in sorted(peaks.items(), key=lambda it: -it[1]):
+                if pk <= 0:
+                    break
+                p = self.players.get(cid)
+                if not p:
+                    continue
+                top.append({"clientId": cid, "name": p["name"], "peak": round(pk, 1)})
+                if len(top) >= 5:
+                    break
+            ctx["decibel"] = (peaks, r["latest"])
+            out.update({
+                "duration": r["duration"], "startedAt": r["started_at"],
+                "endsAt": r["ends_at"], "top": top,
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        if ended:
+            out["standingTotal"] = standing_total
+        return out, ctx
+
+    def audience_my(self, cid: str, ctx: dict) -> dict:
+        """관객 한 명에게만 필요한 작은 개인 라운드 정보(`my`)."""
+        r = self.round
+        my: dict = {}
+        if r and not r.get("preview"):
+            key = r.get("key")
+            if key == "clicker":
+                my = {
+                    "count": int((ctx.get("clicker_counts") or {}).get(cid, 0)),
+                    "rank": int((ctx.get("clicker_rank") or {}).get(cid, 0)),
+                }
+            elif key == "ox":
+                c = ctx.get("ox") or {}
+                a = (c.get("answers") or {}).get(cid)
+                if c.get("revealed"):
+                    row = (c.get("order_map") or {}).get(cid)
+                    my = {
+                        "choice": a["choice"] if a else None,
+                        "correct": (a["choice"] == c.get("answer")) if a else None,
+                        "points": int((c.get("awarded") or {}).get(cid, 0)),
+                        "order": row["order"] if row else None,
+                        "responseMs": row["responseMs"] if row else None,
+                    }
+                else:
+                    my = {"choice": a["choice"] if a else None, "submitted": bool(a)}
+            elif key == "chosung":
+                c = ctx.get("chosung") or {}
+                sub = (c.get("submissions") or {}).get(cid)
+                if c.get("revealed"):
+                    my = {
+                        "submitted": sub is not None,
+                        "correct": bool(sub.get("correct")) if sub else False,
+                        "points": int((c.get("awarded") or {}).get(cid, 0)),
+                    }
+                else:
+                    my = {"submitted": sub is not None, "correct": None}
+            elif key == "balloon":
+                my = {"pumps": int((ctx.get("balloon_pumps") or {}).get(cid, 0))}
+            elif key == "reaction":
+                my = {"stopped": cid in (ctx.get("reaction_stops") or {})}
+            elif key == "stroop":
+                st = (ctx.get("stroop_progress") or {}).get(cid) or {}
+                my = {
+                    "progress": st.get("progress", 0), "wrong": st.get("wrong", 0),
+                    "finished": bool(st.get("finished")), "finishMs": st.get("finish_ms"),
+                }
+            elif key == "race":
+                pr = (ctx.get("race_prog") or {}).get(cid)
+                if pr:
+                    my = {"progress": pr[0], "lane": pr[1], "rank": int((ctx.get("race_rank") or {}).get(cid, 0))}
+            elif key == "dog":
+                my = {"level": float((ctx.get("dog_levels") or {}).get(cid, 0.0))}
+            elif key == "kart":
+                ps = (ctx.get("kart_players") or {}).get(cid)
+                if ps:
+                    my = {
+                        "lane": ps["lane"], "progress": round(ps["progress"], 2),
+                        "finished": ps["finished"], "finishTime": ps.get("finish_time"),
+                        "boosterReadyAt": ps["booster_ready_at"], "boosts": ps["boosts"],
+                    }
+            elif key == "snowball":
+                throws_map, scores_map = ctx.get("snowball") or ({}, {})
+                my = {"throws": int(throws_map.get(cid, 0)), "score": int(scores_map.get(cid, 0))}
+            elif key == "bowling":
+                ps = (ctx.get("bowl_players") or {}).get(cid)
+                if ps:
+                    my = {
+                        "frame": ps["frame"], "roll": ps["roll"],
+                        "remaining": ps["remaining"], "total": ps["total"], "done": ps["done"],
+                    }
+            elif key == "decibel":
+                peaks, latest = ctx.get("decibel") or ({}, {})
+                my = {"peak": round(float(peaks.get(cid, 0.0)), 1), "latest": round(float(latest.get(cid, 30.0)), 1)}
+        stg = ctx.get("standings") or {}
+        if cid in stg:
+            my = dict(my)
+            my["standing"] = stg[cid]
+        return my
+
+    def audience_state_text(self, cid: Optional[str], now: int, ox_rows: Optional[list[dict]] = None,
+                            cs_rows: Optional[list[dict]] = None) -> str:
+        """관객 한 명 분의 public:state JSON 문자열을 만든다.
+
+        공용 부분은 한 번만 직렬화해 재사용하고, 개인 부분(`me`·`my`)만 이어 붙인다.
+        """
+        ox_rows = ox_rows if ox_rows is not None else self.ox_ranking()
+        cs_rows = cs_rows if cs_rows is not None else self.chosung_ranking()
+        r = self.round
+        standings_map: dict = {}
+        standing_total = 0
+        if r and not r.get("preview") and self.phase == "ended":
+            stg = self.round_standings(r)
+            standing_total = len(stg)
+            standings_map = {row["clientId"]: row for row in stg}
+        round_shared, ctx = self.audience_round_shared(now, standings_map, standing_total)
+        shared = self.audience_shared_state(now, ox_rows, cs_rows, round_shared)
+        shared_json = json.dumps(shared, ensure_ascii=False, separators=(",", ":"))
+        ox_rank = {row["clientId"]: row["rank"] for row in ox_rows}
+        cs_rank = {row["clientId"]: row["rank"] for row in cs_rows}
+        return self._compose_audience_text(shared_json, cid, ctx, ox_rank, cs_rank)
+
+    def _personal_audience_fragment(self, cid: Optional[str], ctx: dict, ox_rank: dict, cs_rank: dict) -> str:
+        p = self.players.get(cid) if cid else None
+        if not p:
+            return '"me":null,"my":null'
+        me = {
+            "id": cid, "name": p["name"], "team": p["team"], "connected": p["connected"],
+            "drawNumber": p.get("draw_number", 0), "demo": bool(p.get("demo")),
+            "oxPoints": int(self.ox_points.get(cid, 0)), "oxRank": int(ox_rank.get(cid, 0)),
+            "chosungPoints": int(self.chosung_points.get(cid, 0)), "chosungRank": int(cs_rank.get(cid, 0)),
+        }
+        my = self.audience_my(cid, ctx)
+        personal_json = json.dumps({"me": me, "my": my}, ensure_ascii=False, separators=(",", ":"))
+        return personal_json[1:-1]
+
+    def _compose_audience_text(self, shared_json: str, cid: Optional[str], ctx: dict,
+                               ox_rank: dict, cs_rank: dict) -> str:
+        shared_inner = shared_json[1:-1]
+        return "{" + shared_inner + "," + self._personal_audience_fragment(cid, ctx, ox_rank, cs_rank) + "}"
+
+    async def send_audience_state(self, client: Client) -> None:
+        now = now_ms()
+        ox_rows = self.ox_ranking()
+        cs_rows = self.chosung_ranking()
+        text = self.audience_state_text(client.client_id, now, ox_rows, cs_rows)
+        await client.send_text(text)
+
     def public_state(self, now: Optional[int] = None) -> dict:
+        """(진단용) 전체 공개 상태 스냅샷 — 실제 브로드캐스트에는 관객용 경량 상태를 사용한다."""
         now = now or now_ms()
         st = self.base_state(now)
         st["type"] = "public:state"
@@ -683,23 +1122,58 @@ class Hub:
 
     async def broadcast_now(self) -> None:
         now = now_ms()
-        hs = self.host_state(now)
-        ps = self.public_state(now)
-        coros = [c.send(hs) for c in list(self.hosts | self.remotes) if c.alive]
-        coros += [c.send(ps) for c in list(self.audiences) if c.alive]
-        if coros:
-            await asyncio.gather(*coros, return_exceptions=True)
+        ox_rows = self.ox_ranking()
+        cs_rows = self.chosung_ranking()
+        # /host · /remote: 전체 상태 그대로 — 한 번만 직렬화해 재사용하고 비차단으로 보낸다
+        hs = self.host_state(now, ox_rows=ox_rows, cs_rows=cs_rows)
+        host_text = json.dumps(hs, ensure_ascii=False, separators=(",", ":"))
+        for c in list(self.hosts | self.remotes):
+            if c.alive:
+                c.offer_text(host_text)
+        aud = [c for c in list(self.audiences) if c.alive]
+        if not aud:
+            return
+        # 관객: 공용 부분은 한 번만 직렬화, 개인 조각(me·my)만 클라이언트별로 작게 이어 붙인다
+        r = self.round
+        standings_map: dict = {}
+        standing_total = 0
+        if r and not r.get("preview") and self.phase == "ended":
+            stg = self.round_standings(r)
+            standing_total = len(stg)
+            standings_map = {row["clientId"]: row for row in stg}
+        round_shared, ctx = self.audience_round_shared(now, standings_map, standing_total)
+        shared_json = json.dumps(
+            self.audience_shared_state(now, ox_rows, cs_rows, round_shared),
+            ensure_ascii=False, separators=(",", ":"),
+        )
+        shared_inner = shared_json[1:-1]
+        ox_rank = {row["clientId"]: row["rank"] for row in ox_rows}
+        cs_rank = {row["clientId"]: row["rank"] for row in cs_rows}
+        frag_cache: dict[Optional[str], str] = {}
+        for c in aud:
+            cid = c.client_id
+            frag = frag_cache.get(cid)
+            if frag is None:
+                frag = self._personal_audience_fragment(cid, ctx, ox_rank, cs_rank)
+                frag_cache[cid] = frag
+            c.offer_text("{" + shared_inner + "," + frag + "}")
 
     async def broadcast_json(self, payload: dict) -> None:
-        coros = [c.send(payload) for c in list(self.clients) if c.alive]
-        if coros:
-            await asyncio.gather(*coros, return_exceptions=True)
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        for c in list(self.clients):
+            if not c.alive:
+                continue
+            if c.role == "audience":
+                c.offer_text(text)  # 관객이 바쁘면 다음 메시지로 자연스럽게 넘어감(방 전체 지연 방지)
+            else:
+                await c.send_text(text)
 
     async def emit_sfx(self, kind: str) -> None:
         payload = {"type": "sfx", "kind": kind, "at": now_ms()}
-        coros = [c.send(payload) for c in list(self.hosts) if c.alive]
-        if coros:
-            await asyncio.gather(*coros, return_exceptions=True)
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        for c in list(self.hosts):
+            if c.alive:
+                await c.send_text(text)
 
     def serialize_round(self, now: int, host: bool) -> Optional[dict]:
         r = self.round

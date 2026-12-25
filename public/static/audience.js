@@ -47,6 +47,7 @@
     local.bowlBusy = false; local.bowlDone = false; local.bowlDrag = null; local.bowlResultMsg = "";
     local.dogLevel = 0;
     local.dbLive = 30; local.dbPeak = 0;
+    local.micGuideOpen = false;
     local.kartCooldownUntil = 0;
     local.lottoCelebrateSig = ""; local.lottoWinnersSig = "";
   }
@@ -269,11 +270,9 @@
     updateAudCountdown();
 
     if (!joined) return;
-    const mine = (st.players || []).find(function (p) { return p.id === clientId; });
-    if (mine) {
-      me = Object.assign({}, me || {}, mine);
-    } else if (me) {
-      // Client id may have changed after storage issue; keep old me only if it's present in state
+    // 경량 관객 상태: 전체 players 배열 대신 내 개인 정보(st.me)만 온다
+    if (st.me) {
+      me = Object.assign({}, me || {}, st.me);
     }
     updateHeaderMe();
     updateStatusCard();
@@ -291,7 +290,7 @@
     // 라운드 시작 시각 기준으로 한 번 더 확인해 초기화한다.
     if (st.activeGame === "ox" && st.phase === "playing" && st.round && !st.round.preview) {
       const roundKey = st.round.startedAt || 0;
-      const myAns = (st.round.answers || {})[clientId];
+      const myAns = st.my && st.my.choice;
       if (local.oxRoundKey !== roundKey) {
         local.oxRoundKey = roundKey;
         if (!myAns) local.oxChoice = null;
@@ -306,6 +305,7 @@
       renderController();
     }
     updateControllerDynamic();
+    syncMicGuide();
     updateAudCountdown();
   }
 
@@ -366,7 +366,8 @@
         ov.innerHTML = `<div class="live-eyebrow">🎬 게임 시작 준비!</div>
           <div class="aud-cd-num">${num}</div>
           <div class="aud-cd-game">${g.icon} ${escapeHtml(g.name)}</div>
-          <div class="aud-cd-sub">잠깐만 기다려 주세요! 곧 시작합니다</div>`;
+          <div class="aud-cd-sub">잠깐만 기다려 주세요! 곧 시작합니다</div>
+          ${state.activeGame === "decibel" ? `<div class="aud-cd-mictip">🎤 마이크 <b>'허용'</b>을 미리 눌러두세요!</div>` : ""}`;
       }
       ov.classList.remove("hidden");
       return;
@@ -390,6 +391,35 @@
   // ------------------------------------------------------------------ controller templates
   function ctrlHead(g, timerHtml) {
     return `<div class="ctrl-head"><h2><span>${g.icon}</span>${escapeHtml(g.name)}</h2>${timerHtml || ""}</div>`;
+  }
+
+  // 🎤 데시벨 게임 — 비기술 관객도 바로 따라 하는 마이크 허용 안내
+  function micGuideHtml() {
+    return `<div class="mic-guide" id="audMicGuide" role="note" aria-label="마이크 허용 방법">
+      <div class="mg-title">🎤 마이크 허용 방법</div>
+      <div class="mg-step"><span class="mg-num">1</span><span><b>권한 요청</b> 창이 뜨면 <b class="mg-yes">허용</b>을 눌러주세요!</span></div>
+      <div class="mg-step"><span class="mg-num">2</span><span>팝업이 안 뜨거나 이미 막혔다면:</span></div>
+      <div class="mg-os"><b>📱 아이폰(Safari)</b> 주소창 왼쪽 <b>AA</b> → <b>웹 사이트 설정</b> → <b>마이크</b> → <b>허용</b> → 새로고침</div>
+      <div class="mg-os"><b>🤖 안드로이드(Chrome)</b> 주소창 왼쪽 <b>🔒</b> → <b>권한</b> → <b>마이크</b> → <b>허용</b> → 새로고침</div>
+      <div class="mg-os"><b>💬 카톡에서 열었다면</b> 오른쪽 아래 <b>⋮</b> → <b>다른 브라우저로 열기</b>(Safari·Chrome)</div>
+      <div class="mg-safe">🔒 소리 크기(dB)만 측정해요. 음성은 저장·녹음하지 않아요.</div>
+      <div class="mg-fallback">마이크가 안 켜지면 아래 <b>📢 버튼으로 소리치기</b>로 참여!</div>
+    </div>`;
+  }
+
+  function syncMicGuide() {
+    const guide = document.getElementById("audMicGuide");
+    if (!guide) { if (els.controller) els.controller.classList.remove("mic-guide-open"); return; }
+    const toggle = document.getElementById("btnMicGuideToggle");
+    const autoOpen = !mic.active;  // 마이크가 꺼져 있거나 거부·오류 상태면 항상 크게 보여 준다
+    const open = autoOpen || !!local.micGuideOpen;
+    guide.classList.toggle("hidden", !open);
+    if (toggle) {
+      toggle.classList.toggle("hidden", autoOpen);
+      toggle.textContent = open ? "🎤 마이크 설정법 닫기" : "🎤 마이크 설정법";
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    if (els.controller) els.controller.classList.toggle("mic-guide-open", open);
   }
   function autoTimer(round, mode) {
     const now = serverNow();
@@ -418,6 +448,8 @@
       let extra = "";
       if (state.activeGame === "lucky" && me) {
         extra = `<div class="ctrl-hint-box" style="text-align:center">🎱 내 입장명 <b>${escapeHtml(me.name || joinedName || "")}</b> 공이 로또 추첨기에 들어가요.</div>`;
+      } else if (state.activeGame === "decibel") {
+        extra = micGuideHtml();
       }
       card.innerHTML = `${ctrlHead(g, `<span class="ctrl-timer">${state.phase === "countdown" ? "3초 후 시작" : "대기 중"}</span>`)}
         <div class="ctrl-hero-icon">${g.icon}</div>
@@ -443,8 +475,7 @@
     const mine = clientId;
 
     if (key === "clicker") {
-      const row = (r.rows || []).find(function (x) { return x.clientId === mine; });
-      local.clickCount = Math.max(local.clickCount || 0, row ? row.count : 0);
+      local.clickCount = Math.max(local.clickCount || 0, (st.my && st.my.count) || 0);
       const diff = (r.clickerDifficulty === "하" || r.clickerDifficulty === "상") ? r.clickerDifficulty : "중";
       const diffDesc = diff === "하" ? "고정 버튼 · 한 손가락으로 연타!"
         : diff === "상" ? "작은 타깃 + 💣 폭탄을 피하세요!"
@@ -466,8 +497,8 @@
     }
 
     if (key === "ox") {
-      const myPts = Number(((st.oxPoints || {})[mine]) || 0);
-      const myRankRow = (st.oxRanking || []).find(function (x) { return x.clientId === mine; });
+      const myPts = Number((st.me && st.me.oxPoints) || 0);
+      const myRank = (st.me && st.me.oxRank) || "-";
       return `${ctrlHead(g, autoTimer(r))}
         ${(r.category || r.deckPos || r.level) ? `<div class="ox-meta aud-ox-meta" style="margin-bottom:2px">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : ""}
         <div class="aud-ox-question" id="audOxQuestion">${escapeHtml(r.question)}</div>
@@ -478,22 +509,22 @@
         <div id="audOxMsg" class="ox-result-tag">빠르게 O 또는 X를 선택하세요!</div>
         <div class="aud-ox-points-bar" id="audOxPointsBar">
           <span class="aop-pts">🏆 내 OX 포인트 <b id="audOxMyPoints">${myPts}</b> P</span>
-          <span class="aop-rank">현재 <b id="audOxMyRank">${myRankRow ? myRankRow.rank : "-"}</b>위 <small>/ ${(st.players || []).length}명</small></span>
+          <span class="aop-rank">현재 <b id="audOxMyRank">${myRank}</b>위 <small>/ ${st.playerCount || 0}명</small></span>
         </div>
         <div id="audOxExplain" class="ox-explain-box hidden" style="width:100%;margin-top:6px;font-size:13px;padding:8px 10px"></div>
         <div class="aud-ox-point-rule">먼저 누른 순서대로 1번째 <b>+150P</b> · 2번째 <b>+120P</b> · 3번째 <b>+100P</b> · 4번째 이후 <b>+80P</b> · 오답/미응답 0P · ⏭️ 자동 넘김 ${st.oxAutoNext ? "ON" : "OFF"}</div>`;
     }
 
     if (key === "chosung") {
-      const already = (r.submittedIds || []).includes(mine);
+      const already = !!(st.my && st.my.submitted);
       local.chosungResult = local.chosungResult || (already ? { submitted: true, correct: null, message: "이미 제출했어요! 결과를 기다려 주세요." } : null);
-      const csPts = Number(((st.chosungPoints || {})[mine]) || 0);
-      const csRankRow = (st.chosungRanking || []).find(function (x) { return x.clientId === mine; });
+      const csPts = Number((st.me && st.me.chosungPoints) || 0);
+      const csRank = (st.me && st.me.chosungRank) || "-";
       return `${ctrlHead(g, autoTimer(r))}
         ${(r.category || r.level || r.deckPos) ? `<div class="ox-meta" style="margin-bottom:2px">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.level ? `<span class="ox-level-badge lv-${r.level}">난이도 ${r.level}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 10} 문제</span>` : ""}</div>` : ""}
         <div class="aud-ox-points-bar" id="audChosungPointsBar">
           <span class="aop-pts">🏆 내 초성 포인트 <b id="audChosungMyPoints">${csPts}</b> P</span>
-          <span class="aop-rank">현재 <b id="audChosungMyRank">${csRankRow ? csRankRow.rank : "-"}</b>위 <small>/ ${(st.players || []).length}명</small></span>
+          <span class="aop-rank">현재 <b id="audChosungMyRank">${csRank}</b>위 <small>/ ${st.playerCount || 0}명</small></span>
         </div>
         <div class="chosung-prompt-big">${escapeHtml(r.chosung)}</div>
         ${r.hint ? `<div class="chosung-hint-mob">💡 ${escapeHtml(r.hint)}</div>` : ""}
@@ -589,9 +620,9 @@
     }
 
     if (key === "snowball") {
-      const throwsUsed = (r.throws || {})[mine] || 0;
+      const throwsUsed = (st.my && st.my.throws) || 0;
       return `${ctrlHead(g, autoTimer(r))}
-        <div class="snow-throw-stats"><span>눈덩이 점수 <b id="audSnowScore">${(r.scores || {})[mine] || 0}</b>점</span><span>던진 눈덩이 <b id="audSnowThrows">${throwsUsed}</b>/<span id="audSnowMax">${r.maxThrows}</span></span></div>
+        <div class="snow-throw-stats"><span>눈덩이 점수 <b id="audSnowScore">${(st.my && st.my.score) || 0}</b>점</span><span>던진 눈덩이 <b id="audSnowThrows">${throwsUsed}</b>/<span id="audSnowMax">${r.maxThrows}</span></span></div>
         <div class="snow-mobile-field">
           <div class="smf-zone" id="audSnowTargetZone" style="left:50%">HIT +20</div>
           <div class="smf-gold" id="audSnowGoldZone" style="left:50%">⭐<span class="sr-only">GOLD +40</span></div>
@@ -625,6 +656,8 @@
         <div class="decibel-meter-labels"><span>30</span><span>50</span><span>70</span><span>90</span><span>110</span><span>120</span></div>
         <div class="decibel-peak-caption" style="color:#ffe28a;font-size:13px">🏆 내 최고 기록 <b id="audDbPeak" style="color:var(--yellow);font-family:var(--mono);font-size:20px">0.0</b> dB</div>
         <div class="mic-status" id="micStatusBox"><span class="ms-dot"></span><span id="micStatusText"></span></div>
+        ${micGuideHtml()}
+        <button type="button" class="mic-guide-toggle hidden" id="btnMicGuideToggle" aria-expanded="false" aria-controls="audMicGuide">🎤 마이크 설정법</button>
         <button type="button" class="btn cyan block" id="btnMicToggle" style="min-height:52px;font-size:16px;border-radius:14px">🎤 마이크 켜기</button>
         <button type="button" class="big-action pink" id="btnDbTap" style="margin-top:9px;min-height:76px;font-size:21px">📢 버튼으로 소리치기!</button>
         <div class="small muted" style="text-align:center;margin-top:7px">최고 데시벨 Top 5 시상!</div>
@@ -746,13 +779,13 @@
       </div>`;
       if (setDone) body += `<div class="aud-ox-setdone">🏁 ${total || (r.deckTotal || 10)}문제 세트 완료! 🏆 초성 최종 1~5등 — 새 세트는 호스트가 <b>🔄 새 세트 시작</b>으로 이어서 시작해요.</div>`;
       if (r.autoNextAt) body += `<div class="aud-ox-autonext-box">⏭️ 자동 다음 문제 <b id="audOxAutoNext" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
-      const mySubs = (r.standings || []).filter(function (x) { return x.correct === true; });
+      const mySubs = (r.correctOrder || []);
       if (mySubs.length && !setDone) {
         body += `<div class="winners-mobile-list">${mySubs.map(function (w) {
-          const g2 = Number(gains[w.clientId] || 0);
+          const g2 = Number(w.points || gains[w.clientId] || 0);
           return `<div class="winner-mobile-row top ${w.clientId === clientId ? "me" : ""}">
             <span class="wmr-rank">${w.order || w.rank}</span>
-            <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
+            <span class="wmr-name">${escapeHtml(w.name || "")}${w.clientId === clientId ? " (나)" : ""}</span>
             <span class="wmr-extra">정답 ${escapeHtml(r.answer || "")}${g2 > 0 ? " · +" + g2 + "P" : ""}</span>
           </div>`;
         }).join("")}</div>`;
@@ -797,7 +830,7 @@
 
     if (key === "lucky") {
       const myIdx = winners.findIndex(function (w) { return w.clientId === clientId; });
-      const totalCand = (r.candidates || []).length || winners.length;
+      const totalCand = r.candidateCount || (r.candidates || []).length || winners.length;
       if (myIdx >= 0) {
         const rank = myIdx + 1;
         return `<div class="my-rank-card first" id="audMyRank">
@@ -814,21 +847,20 @@
     }
 
     if (key === "ox") {
-      const answers = r.answers || {};
-      const ans = answers[clientId];
-      const gained = Number((r.pointsAwarded || {})[clientId] || 0);
-      const rankRow = (state.oxRanking || []).find(function (x) { return x.clientId === clientId; });
-      const totalPts = rankRow ? Number(rankRow.points || 0) : Number(((state.oxPoints || {})[clientId]) || 0);
-      const rank = rankRow ? rankRow.rank : "-";
-      const totalN = (state.oxRanking || []).length || (r.standings || []).length;
-      const myRow = (r.standings || []).find(function (x) { return x.clientId === clientId; });
+      const mine = state.my || {};
+      const gained = Number(mine.points || (r.pointsAwarded || {})[clientId] || 0);
+      const totalPts = Number((state.me && state.me.oxPoints) || 0);
+      const rank = (state.me && state.me.oxRank) || "-";
+      const totalN = state.playerCount || 0;
+      const myRow = mine.standing;
       const extra = myRow ? myRow.extra : "";
+      const submitted = !!(mine.choice || mine.submitted);
       let kicker, cls = "";
-      if (ans && ans.correct === true) {
-        kicker = `🎉 정답! +${gained} P 획득!${ans.order ? ` · ${ans.order}번째 · ${(Number(ans.responseMs || 0) / 1000).toFixed(1)}초` : ""}`;
+      if (mine.correct === true) {
+        kicker = `🎉 정답! +${gained} P 획득!${mine.order ? ` · ${mine.order}번째 · ${(Number(mine.responseMs || 0) / 1000).toFixed(1)}초` : ""}`;
         cls = "first";
       }
-      else if (!ans) { kicker = "⌛ 미응답 · +0 P — 다음 문제에서 만회해요!"; }
+      else if (!submitted) { kicker = "⌛ 미응답 · +0 P — 다음 문제에서 만회해요!"; }
       else { kicker = "❌ 오답 · +0 P — 다음 문제에서 만회해요!"; }
       return `<div class="my-rank-card ox-points-card ${cls}" id="audMyRank">
         <div class="mrc-kicker">${kicker}</div>
@@ -838,12 +870,11 @@
     }
 
     if (key === "chosung") {
-      const rankRow = (state.chosungRanking || []).find(function (x) { return x.clientId === clientId; });
-      const totalPts = rankRow ? Number(rankRow.points || 0) : Number(((state.chosungPoints || {})[clientId]) || 0);
-      const rank = rankRow ? rankRow.rank : "-";
-      const totalN = (state.chosungRanking || []).length || (r.standings || []).length;
-      const myRow = (r.standings || []).find(function (x) { return x.clientId === clientId; });
-      const gain = Number((r.pointsAwarded || {})[clientId] || 0);
+      const totalPts = Number((state.me && state.me.chosungPoints) || 0);
+      const rank = (state.me && state.me.chosungRank) || "-";
+      const totalN = state.playerCount || 0;
+      const myRow = state.my && state.my.standing;
+      const gain = Number(((r.pointsAwarded || {})[clientId]) || (state.my && state.my.points) || 0);
       const extra = myRow ? myRow.extra : "";
       let kicker, cls = "";
       if (myRow && myRow.correct === true) { kicker = `🎉 정답! +${gain} P 획득!`; cls = "first"; }
@@ -856,9 +887,8 @@
       </div>`;
     }
 
-    const list = r.standings || [];
-    const total = list.length;
-    const row = list.find(function (x) { return x.clientId === clientId; });
+    const row = state.my && state.my.standing;
+    const total = r.standingTotal || 0;
     if (!row) {
       return `<div class="my-rank-card" id="audMyRank">
         <div class="mrc-kicker">🏅 내 등수</div>
@@ -1154,7 +1184,7 @@
         ev.preventDefault();
         if (!isPlaying("snowball") || local.snowBusy || local.snowCharging) return;
         const r = state.round;
-        if (((r.throws || {})[clientId] || 0) >= r.maxThrows) return;
+        if (((state.my && state.my.throws) || 0) >= r.maxThrows) return;
         local.snowCharging = true;
         local.snowChargeStart = serverNow();
         btn.classList.add("pressed");
@@ -1177,6 +1207,11 @@
     if (key === "decibel") {
       const micBtn = document.getElementById("btnMicToggle");
       if (micBtn) micBtn.addEventListener("click", function () { toggleMic("decibel"); });
+      const guideBtn = document.getElementById("btnMicGuideToggle");
+      if (guideBtn) guideBtn.addEventListener("click", function () {
+        local.micGuideOpen = !local.micGuideOpen;
+        syncMicGuide();
+      });
       const tap = document.getElementById("btnDbTap");
       if (tap) {
         tap.addEventListener("pointerdown", function (ev) {
@@ -1197,8 +1232,8 @@
   // ------------------------------------------------------------------ per-game actions
   function submitOx(choice) {
     if (!isPlaying("ox") || local.oxChoice) return;
-    const ans = (state.round.answers || {})[clientId];
-    if (ans && ans.choice) return;
+    const ans = state.my || {};
+    if (ans.choice) return;
     local.oxChoice = choice;
     updateOxDynamic();
     rt.rpc("game:action", { action: { type: "choice", choice: choice } }).then(function (res) {
@@ -1216,9 +1251,8 @@
   function updateOxDynamic() {
     if (!state || !state.round || state.activeGame !== "ox") return;
     const r = state.round;
-    const answers = r.answers || {};
-    const mine = answers[clientId];
-    const selected = local.oxChoice || (mine && mine.choice) || null;
+    const mine = state.my || {};
+    const selected = local.oxChoice || mine.choice || null;
     const oBtn = document.getElementById("btnOxO"), xBtn = document.getElementById("btnOxX");
     if (!oBtn || !xBtn) return;
     const locked = !!selected || !!r.revealed;
@@ -1233,16 +1267,15 @@
     const msg = document.getElementById("audOxMsg");
     if (msg) {
       if (r.revealed) {
-        const orderTxt = mine && mine.order ? ` · ${mine.order}번째 정답 · ${(Number(mine.responseMs || 0) / 1000).toFixed(1)}초` : "";
+        const orderTxt = mine.order ? ` · ${mine.order}번째 정답 · ${(Number(mine.responseMs || 0) / 1000).toFixed(1)}초` : "";
         msg.textContent = `정답은 ${r.answer}!${orderTxt}`;
         msg.style.color = "var(--green)";
       }
       else if (selected) { msg.textContent = `${selected} 선택 완료! 정답 공개를 기다려 주세요`; msg.style.color = "var(--yellow)"; }
       else { msg.textContent = "빠르게 O 또는 X를 선택하세요!"; msg.style.color = ""; }
     }
-    setText("audOxMyPoints", Number(((state.oxPoints || {})[clientId]) || 0));
-    const myRankRow = (state.oxRanking || []).find(function (x) { return x.clientId === clientId; });
-    setText("audOxMyRank", myRankRow ? myRankRow.rank : "-");
+    setText("audOxMyPoints", Number((state.me && state.me.oxPoints) || 0));
+    setText("audOxMyRank", (state.me && state.me.oxRank) || "-");
     const exBox = document.getElementById("audOxExplain");
     if (exBox) {
       if (r.revealed && r.explain) {
@@ -1282,9 +1315,8 @@
     if (!state || !state.round || state.activeGame !== "chosung") return;
     const r = state.round;
     setText("audChosungCounts", `제출 ${r.submittedCount || 0}명 · 정답 ${r.correctCount || 0}명`);
-    setText("audChosungMyPoints", String(Number(((state.chosungPoints || {})[clientId]) || 0)));
-    const csRankRow = (state.chosungRanking || []).find(function (x) { return x.clientId === clientId; });
-    setText("audChosungMyRank", csRankRow ? String(csRankRow.rank) : "-");
+    setText("audChosungMyPoints", String(Number((state.me && state.me.chosungPoints) || 0)));
+    setText("audChosungMyRank", String((state.me && state.me.chosungRank) || "-"));
     const res = local.chosungResult;
     const input = document.getElementById("audChosungInput"), btn = document.getElementById("audChosungSubmit"), msg = document.getElementById("audChosungMsg");
     if (res) {
@@ -1633,7 +1665,7 @@
       btn.textContent = r.popped ? "💥 팡!" : "🎈 펌프질!";
     }
     if (hint) {
-      const myPumps = r.pumps ? r.pumps[clientId] || 0 : 0;
+      const myPumps = (state.my && state.my.pumps) || 0;
       hint.textContent = r.popped ? `💥 팡! 풍선이 터졌어요! 내 펌프질 ${myPumps}회`
         : `내 펌프질 ${myPumps}회 · ${r.duration}초 안에 100%를 노려요!`;
     }
@@ -1645,7 +1677,7 @@
     const now = serverNow();
     const btn = document.getElementById("btnAudStop"), viewTimer = document.getElementById("audReactionViewTimer"),
       hint = document.getElementById("audReactionHint"), status = document.getElementById("audReactionStatus");
-    const stopped = local.reactionStopped || !!((r.stops || {})[clientId] && r.stops[clientId].stopped);
+    const stopped = local.reactionStopped || !!(state.my && state.my.stopped);
     const beforeHide = now < r.hideAt;
     const afterDeadline = now > r.deadlineAt;
     if (viewTimer) {
@@ -1742,8 +1774,7 @@
 
   function updateStroopProgress() {
     if (!state || !state.round || state.activeGame !== "stroop") return;
-    const rows = state.round.rows || [];
-    const my = rows.find(function (x) { return x.clientId === clientId; });
+    const my = state.my;
     if (my) {
       setText("audStroopProg", `${my.progress}/${state.round.total}`);
       setText("audStroopPenalty", `오답 ${my.wrong} · 페널티 +${(my.wrong * 1).toFixed(1)}초`);
@@ -1758,7 +1789,7 @@
   function updateRaceDynamic() {
     if (!state || !state.round || state.activeGame !== "race") return;
     const r = state.round;
-    const my = (r.racers || []).find(function (x) { return x.clientId === clientId; });
+    const my = state.my;
     if (!my) return;
     const pct = Math.round((my.progress || 0) * 1000) / 10;
     setText("audRacePos", `${Math.floor(pct)}%`);
@@ -1766,15 +1797,14 @@
     if (bar) bar.style.width = clamp(pct, 0, 100) + "%";
     const info = document.getElementById("audRaceInfo");
     if (info) {
-      const rank = (r.racers || []).slice().sort(function (a, b) { return b.progress - a.progress; }).findIndex(function (x) { return x.clientId === clientId; }) + 1;
+      const rank = my.rank || 1;
       info.textContent = `내 트랙 ${my.lane + 1}레인 · 현재 ${rank}위 · 응원해 주세요!`;
     }
   }
 
   function updateDogDynamic() {
     if (!state || !state.round || state.activeGame !== "dog") return;
-    const r = state.round;
-    const lv = (r.levels || {})[clientId] || 0;
+    const lv = (state.my && state.my.level) || 0;
     local.dogLevel = Math.max(local.dogLevel || 0, lv);
     setText("audDogLevel", Math.round(local.dogLevel));
     updateMicUi();
@@ -1782,8 +1812,7 @@
 
   function updateKartDynamic() {
     if (!state || !state.round || state.activeGame !== "kart") return;
-    const r = state.round;
-    const ps = (r.players || {})[clientId];
+    const ps = state.my;
     if (!ps) return;
     const prog = clamp(Math.round(ps.progress || 0), 0, 100);
     setText("audKartProgress", prog);
@@ -1804,7 +1833,7 @@
 
   function updateKartCooldownUi() {
     if (!state || state.activeGame !== "kart" || state.phase !== "playing" || !state.round) return;
-    const ps = (state.round.players || {})[clientId];
+    const ps = state.my;
     const boost = document.getElementById("audKartBoost");
     if (!boost || !ps) return;
     const remMs = Math.max(0, (local.kartCooldownUntil || 0) - Date.now());
@@ -1903,8 +1932,8 @@
   function updateSnowDynamic() {
     if (!state || !state.round || state.activeGame !== "snowball") return;
     const r = state.round;
-    const used = (r.throws || {})[clientId] || 0;
-    setText("audSnowScore", (r.scores || {})[clientId] || 0);
+    const used = (state.my && state.my.throws) || 0;
+    setText("audSnowScore", (state.my && state.my.score) || 0);
     setText("audSnowThrows", used);
     setText("audSnowMax", r.maxThrows);
     const btn = document.getElementById("btnAudThrow"), msg = document.getElementById("audSnowMsg");
@@ -1927,7 +1956,7 @@
 
   function bowlDown(ev, lane) {
     if (!isPlaying("bowling") || local.bowlBusy) return;
-    const ps = (state.round.players || {})[clientId];
+    const ps = state.my;
     if (ps && ps.done) return;
     ev.preventDefault();
     try { lane.setPointerCapture(ev.pointerId); } catch (e) {}
@@ -2014,7 +2043,7 @@
   function updateBowlingDynamic() {
     if (!state || !state.round || state.activeGame !== "bowling") return;
     const r = state.round;
-    const ps = (r.players || {})[clientId];
+    const ps = state.my;
     if (!ps) return;
     setText("audBowlFrame", ps.done ? "3" : Math.min(3, (ps.frame || 0) + 1));
     setText("audBowlRoll", ps.done ? "-" : (ps.roll || 1));
@@ -2039,10 +2068,10 @@
   function updateDecibelDynamic() {
     if (!state || !state.round || state.activeGame !== "decibel") return;
     const r = state.round;
-    const peaks = r.peaks || {}, latest = r.latest || {};
-    const peak = peaks[clientId] || 0;
+    const mine = state.my || {};
+    const peak = Number(mine.peak || 0);
     if (!mic.active) {
-      local.dbLive = latest[clientId] || 30;
+      local.dbLive = Number(mine.latest) || 30;
       local.dbPeak = Math.max(local.dbPeak || 0, peak);
     } else {
       local.dbPeak = Math.max(local.dbPeak || 0, peak);
@@ -2054,10 +2083,9 @@
       const needle = document.getElementById("audDbNeedle");
       if (needle) needle.style.left = clamp((live - 30) / 90 * 100, 0, 100) + "%";
     }
-    const items = Object.entries(peaks).map(function (it) {
-      const p = (state.players || []).find(function (x) { return x.id === it[0]; });
-      return { id: it[0], name: p ? p.name : "참가자", peak: it[1] || 0 };
-    }).filter(function (x) { return x.peak > 0; }).sort(function (a, b) { return b.peak - a.peak; }).slice(0, 5);
+    const items = (r.top || []).map(function (x) {
+      return { id: x.clientId, name: x.name || "참가자", peak: Number(x.peak || 0) };
+    }).filter(function (x) { return x.peak > 0; }).slice(0, 5);
     const topEl = document.getElementById("audDbTop");
     if (topEl) {
       topEl.innerHTML = items.map(function (x, i) {
@@ -2091,6 +2119,7 @@
       btn.disabled = mic.status === "requesting";
       btn.textContent = mic.active ? "⏹ 마이크 끄기" : (mic.status === "requesting" ? "⏳ 권한 요청 중…" : "🎤 마이크 켜기");
     }
+    syncMicGuide();
   }
 
   function toggleMic(game) {
@@ -2207,10 +2236,9 @@
     switch (state.activeGame) {
       case "clicker": {
         // 터치 수는 이 클라이언트의 낙관적 증가 + 서버 ack 값으로 관리한다(브로드캐스트 row로 되돌리지 않음).
-        const rows = state.round.rows || [];
-        const idx = rows.findIndex(function (x) { return x.clientId === clientId; });
+        const myRank = (state.my && state.my.rank) || 0;
         const rankEl = document.getElementById("audClickRank");
-        if (rankEl) rankEl.textContent = idx >= 0 ? `현재 ${idx + 1}위 · ${local.clickCount}회 · 계속 연타!` : "지금부터 마구 연타하세요!";
+        if (rankEl) rankEl.textContent = myRank > 0 ? `현재 ${myRank}위 · ${local.clickCount}회 · 계속 연타!` : "지금부터 마구 연타하세요!";
         break;
       }
       case "ox": updateOxDynamic(); break;
