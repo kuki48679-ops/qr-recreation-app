@@ -664,6 +664,141 @@ def main():
             print("OK 터치터치(하/상): 고정 버튼 풀스크린(>=240px) · 작은 타깃 + 💣 2개 · 폭탄 −2/0.9초 정지 · audience 390×844")
             print("OK 터치터치: audience taps reach host stage, remote mini stage bar race, result 1~5등 (no 당첨 badge/points), remote stop")
 
+            # 7c. 🎨 색깔 눈치 게임 — 난이도 하(4색·6문제)/중(6색·8문제)/상(8색·10문제), /host · /remote · /join 배지 동기화
+            host_pick_game(host, "stroop")
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('색깔 눈치 난이도')", timeout=3000)
+            host_stroop_chips = host.locator("#stroopDiffRow .preset-chip").all_inner_texts()
+            assert host_stroop_chips == ["하 · 4색 6문제", "중 · 6색 8문제", "상 · 8색 10문제"], f"host stroop diff chips wrong: {host_stroop_chips}"
+            assert host.locator("#stroopDiffRow .preset-chip.active").inner_text() == "중 · 6색 8문제", "default stroop difficulty should be 중"
+            assert "중 · 6색 8문제 (25초)" in host.locator("#stroopDiffNow").inner_text(), host.locator("#stroopDiffNow").inner_text()
+            assert remote.locator("#rmStroopDiffRow .preset-chip").count() == 3, "remote stroop difficulty chips missing"
+            assert "중" in remote.locator("#rmStroopDiffLabel").inner_text()
+            host.screenshot(path=str(SHOTS / "host-color-difficulty.png"))
+            remote.click('#rmStroopDiffRow .preset-chip[data-diff="상"]')
+            remote.wait_for_function("document.querySelector('#rmStroopDiffLabel').textContent.includes('상 · 8색 10문제')", timeout=2000)
+            time.sleep(0.45)  # preset-chip active transition settle
+            assert remote.locator("#rmStroopDiffRow .preset-chip.active").inner_text() == "상 · 8색 10문제"
+            # 칩 3개가 390px 한 줄에 들어가는지(줄바꿈으로 어색하게 넘치지 않는지) 확인
+            remote_chip_rows = remote.evaluate("""() => {
+              const chips = Array.from(document.querySelectorAll('#rmStroopDiffRow .preset-chip')).map(c => c.getBoundingClientRect());
+              return { tops: chips.map(r => Math.round(r.top)), sw: document.documentElement.scrollWidth, iw: innerWidth };
+            }""")
+            assert len(set(remote_chip_rows["tops"])) == 1 and remote_chip_rows["sw"] <= remote_chip_rows["iw"], f"remote stroop chips should fit one row: {remote_chip_rows}"
+            remote.screenshot(path=str(SHOTS / "remote-color-difficulty-390.png"))
+            remote.click('#rmStroopDiffRow .preset-chip[data-diff="하"]')
+            remote.wait_for_function("document.querySelector('#rmStroopDiffLabel').textContent.includes('하 · 4색 6문제')", timeout=2000)
+            host_settings_close(host)
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            aud.wait_for_selector("#audStroopDifficulty", timeout=4000)
+            aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=2000)
+            aud.wait_for_function("document.querySelector('#audStroopDifficulty')?.textContent.includes('난이도 하')", timeout=2500)
+            aud.wait_for_function("document.querySelectorAll('#audStroopGrid button[data-color]').length === 4", timeout=3000)
+            easy_stroop = aud.evaluate("""() => {
+              const g = document.getElementById('audStroopGrid');
+              const w = document.getElementById('audStroopWord').getBoundingClientRect();
+              const btns = Array.from(g.querySelectorAll('button[data-color]')).map(b => b.getBoundingClientRect());
+              return { sw: document.documentElement.scrollWidth, iw: innerWidth, vh: innerHeight,
+                cols: g.dataset.cols, n: btns.length,
+                gridCols: getComputedStyle(g).gridTemplateColumns.split(' ').length,
+                wordTop: Math.round(w.top), wordBottom: Math.round(w.bottom),
+                btnMaxBottom: Math.round(Math.max(...btns.map(r => r.bottom))),
+                btnMinRight: Math.round(Math.min(innerWidth - Math.max(...btns.map(r => r.right)), 999)),
+                btnW: Math.round(btns[0].width), btnH: Math.round(btns[0].height),
+                diff: document.getElementById('audStroopDifficulty').textContent,
+                pen: document.getElementById('audStroopPenalty').textContent };
+            }""")
+            assert easy_stroop["sw"] <= easy_stroop["iw"], f"stroop 하 horizontal overflow: {easy_stroop}"
+            assert easy_stroop["n"] == 4 and easy_stroop["cols"] == "2" and easy_stroop["gridCols"] == 2, f"stroop 하 should show 4 colors in 2 columns: {easy_stroop}"
+            assert easy_stroop["wordTop"] >= 0 and easy_stroop["btnMaxBottom"] <= easy_stroop["vh"] + 1 and easy_stroop["btnMinRight"] >= -1, f"stroop 하 clipped: {easy_stroop}"
+            assert "난이도 하" in host.locator("#hostStage").inner_text() and "하 · 4색 6문제" in host.locator("#hostStage").inner_text(), f"host stage missing stroop diff badge: {host.locator('#hostStage').inner_text()[:120]}"
+            assert "난이도 하" in remote.locator("#rmMiniStage").inner_text(), f"remote mini stage missing stroop diff: {remote.locator('#rmMiniStage').inner_text()[:120]}"
+            assert "난이도" in remote.locator("#rmLiveChips").inner_text() and "하" in remote.locator("#rmLiveChips").inner_text(), "remote live chips missing stroop difficulty"
+            # 글자 색과 같은 버튼 탭 → 2문제 정답 진행
+            stroop_match_js = """() => {
+              const w = document.getElementById('audStroopWord'), g = document.getElementById('audStroopGrid');
+              if (!w || !g) return null;
+              const wc = getComputedStyle(w).color;
+              const b = Array.from(g.querySelectorAll('button[data-color]')).find(x => getComputedStyle(x).backgroundColor === wc);
+              return b ? b.dataset.color : null;
+            }"""
+            for solved in (1, 2):
+                match_cid = aud.evaluate(stroop_match_js)
+                assert match_cid, f"stroop 하: no button matching word ink color (step {solved})"
+                aud.locator(f'#audStroopGrid button[data-color="{match_cid}"]').tap()
+                aud.wait_for_function("(n) => (document.getElementById('audStroopProg')?.textContent || '').trim().startsWith(n + '/')", arg=solved, timeout=2500)
+                time.sleep(0.3)
+            aud.screenshot(path=str(SHOTS / "audience-color-390.png"))
+            host.screenshot(path=str(SHOTS / "host-color-playing.png"))
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            aud.wait_for_selector("#audMyRank", timeout=4000)
+            stroop_rank = aud.locator("#audMyRank").inner_text()
+            assert "내 등수" in stroop_rank and "/6" in stroop_rank and "오답" in stroop_rank, f"stroop 하 own rank should mention /6 progress: {stroop_rank}"
+            aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=2500)
+
+            # 상(8색·10문제·버튼 섞임) — 4열×2행 + 뷰포트별 클리핑 점검
+            remote.click('#rmStroopDiffRow .preset-chip[data-diff="상"]')
+            remote.wait_for_function("document.querySelector('#rmStroopDiffLabel').textContent.includes('상 · 8색 10문제')", timeout=2000)
+            remote.click("#rmStart")
+            aud.wait_for_selector("#audStroopDifficulty", timeout=7000)
+            aud.wait_for_function("document.querySelector('#audStroopDifficulty')?.textContent.includes('난이도 상')", timeout=2500)
+            aud.wait_for_function("document.querySelectorAll('#audStroopGrid button[data-color]').length === 8", timeout=3000)
+            hard_stroop = aud.evaluate("""() => {
+              const g = document.getElementById('audStroopGrid');
+              const btns = Array.from(g.querySelectorAll('button[data-color]')).map(b => b.getBoundingClientRect());
+              return { sw: document.documentElement.scrollWidth, iw: innerWidth, vh: innerHeight,
+                cols: g.dataset.cols, n: btns.length, gridCols: getComputedStyle(g).gridTemplateColumns.split(' ').length,
+                btnMinW: Math.round(Math.min(...btns.map(r => r.width))), btnMinH: Math.round(Math.min(...btns.map(r => r.height))),
+                btnMaxBottom: Math.round(Math.max(...btns.map(r => r.bottom))), btnMaxRight: Math.round(Math.max(...btns.map(r => r.right))),
+                labelMax: Math.max(...Array.from(g.querySelectorAll('button')).map(b => b.scrollWidth - b.clientWidth)) };
+            }""")
+            assert hard_stroop["sw"] <= hard_stroop["iw"] and hard_stroop["n"] == 8 and hard_stroop["cols"] == "4" and hard_stroop["gridCols"] == 4, f"stroop 상 should show 8 colors in 4 columns: {hard_stroop}"
+            assert hard_stroop["btnMaxRight"] <= hard_stroop["iw"] + 1 and hard_stroop["btnMaxBottom"] <= hard_stroop["vh"] + 1 and hard_stroop["labelMax"] <= 1, f"stroop 상 clipped/label overflow: {hard_stroop}"
+            assert "난이도 상" in host.locator("#hostStage").inner_text() and "상 · 8색 10문제" in host.locator("#hostStage").inner_text(), "host stage missing 상 diff badge"
+            assert "난이도 상" in remote.locator("#rmMiniStage").inner_text(), "remote mini stage missing 상 diff"
+            time.sleep(1.1)  # /join START! 플래시(0.95초)가 사라진 뒤 촬영
+            aud.screenshot(path=str(SHOTS / "audience-color-390-hard.png"))
+            # /join 360·375·390 뷰포트에서 버튼·글자 잘림 없음
+            for (vw, vh) in ((360, 740), (375, 667), (390, 844)):
+                aud.set_viewport_size({"width": vw, "height": vh})
+                time.sleep(0.12)
+                chk = aud.evaluate("""() => {
+                  const g = document.getElementById('audStroopGrid');
+                  const w = document.getElementById('audStroopWord').getBoundingClientRect();
+                  const btns = Array.from(g.querySelectorAll('button[data-color]')).map(b => b.getBoundingClientRect());
+                  return { vw: innerWidth, vh: innerHeight, sw: document.documentElement.scrollWidth,
+                    wordL: w.left, wordR: w.right, wordT: w.top, wordB: w.bottom,
+                    maxR: Math.max(...btns.map(r => r.right)), maxB: Math.max(...btns.map(r => r.bottom)),
+                    minW: Math.round(Math.min(...btns.map(r => r.width))) };
+                }""")
+                assert chk["sw"] <= chk["vw"], f"stroop 상 {vw}x{vh} horizontal overflow: {chk}"
+                assert chk["wordL"] >= -1 and chk["wordR"] <= chk["vw"] + 1 and chk["wordT"] >= -1 and chk["wordB"] <= chk["vh"] + 1, f"stroop 상 {vw}x{vh} word clipped: {chk}"
+                assert chk["maxR"] <= chk["vw"] + 1 and chk["maxB"] <= chk["vh"] + 1 and chk["minW"] >= 40, f"stroop 상 {vw}x{vh} buttons clipped: {chk}"
+            aud.set_viewport_size({"width": 390, "height": 844})
+            # /host 1280×720 · 1920×1080 무대 잘림 없음
+            for (vw, vh) in ((1280, 720), (1920, 1080)):
+                host.set_viewport_size({"width": vw, "height": vh})
+                time.sleep(0.15)
+                hchk = host.evaluate("""() => {
+                  const st = document.querySelector('.game-stage').getBoundingClientRect();
+                  const meta = document.querySelector('.stroop-meta-row').getBoundingClientRect();
+                  const grid = document.querySelector('.stroop-grid').getBoundingClientRect();
+                  return { vw: innerWidth, vh: innerHeight,
+                    metaTop: meta.top, metaBottom: meta.bottom, gridTop: grid.top, gridBottom: grid.bottom,
+                    stTop: st.top, stBottom: st.bottom, sw: document.documentElement.scrollWidth };
+                }""")
+                assert hchk["sw"] <= hchk["vw"], f"stroop 상 host {vw}x{vh} horizontal overflow: {hchk}"
+                assert hchk["metaTop"] >= hchk["stTop"] - 1 and hchk["gridBottom"] <= hchk["stBottom"] + 1, f"stroop 상 host {vw}x{vh} clipped: {hchk}"
+            host.set_viewport_size({"width": 1440, "height": 900})
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended", timeout=4000)
+            remote.wait_for_function("document.querySelector('#rmLiveBadge').textContent === '종료'", timeout=4000)
+            aud.wait_for_function("!document.body.classList.contains('aud-game-mode')", timeout=2500)
+            print("OK 색깔 눈치: 난이도 하/중/상 selector(host·remote) + 배지 동기화(host·remote·join) + 정답 탭 진행 + /join 360·375·390 & /host 1280·1440·1920 클리핑 없음")
+
             # 8. ⭕❌ OX: 카테고리(7) × 난이도(전체/하/중/상) 10문제 덱 + 10초 타이머 + 자동 다음 문제 + 포인트
             host_pick_game(host, "ox")
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('OX 문제 카테고리')", timeout=3000)
@@ -1321,7 +1456,10 @@ def main():
             host.wait_for_function("document.querySelector('#configPanel').textContent.includes('데시벨 배틀 시간')", timeout=3000)
             assert host.locator("#decibelDurPresets .preset-chip").all_inner_texts() == ["10초", "15초", "20초"]
             host_settings_close(host)
-            remote.click('#rmDecibelDurPresets .preset-chip[data-sec="10"]')
+            # 60초 직접 입력 — 120 dB 돌파 폴백 탭(40번) 여유 시간 확보
+            remote.fill("#rmDecibelDurCustom", "60")
+            remote.locator("#rmDecibelDurCustom").press("Tab")
+            assert remote.locator("#rmDecibelDurLabel").inner_text() == "60초", remote.locator("#rmDecibelDurLabel").inner_text()
             remote.click("#rmStart")
             host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
             remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
@@ -1359,6 +1497,24 @@ def main():
             aud.locator("#btnDbTap").tap()
             aud.locator("#btnDbTap").tap()
             host.wait_for_function("parseInt(document.querySelector('#hostStage .decibel-max-num')?.textContent || '0', 10) > 0", timeout=3000)
+            # 🔓 데시벨 120 dB 상한 제거 — 버튼 폴백을 계속 누르면 120을 넘어 계속 상승
+            for _ in range(40):
+                aud.locator("#btnDbTap").tap()
+                time.sleep(0.03)
+            aud.wait_for_function("parseFloat(document.querySelector('#audDbPeak')?.textContent || '0') > 120", timeout=2500)
+            aud.wait_for_function("(parseFloat(document.getElementById('audDbLive')?.textContent || '0') > 0)", timeout=1500)
+            dec_over = aud.evaluate("""() => ({
+              live: parseFloat(document.getElementById('audDbLive').textContent),
+              peak: parseFloat(document.getElementById('audDbPeak').textContent),
+              over: document.getElementById('audDbMeter').classList.contains('over-120'),
+              labels: Array.from(document.querySelectorAll('.decibel-meter-labels span')).map(s => s.textContent).join(','),
+            })""")
+            assert dec_over["peak"] > 120, f"audience decibel peak should pass 120 dB: {dec_over}"
+            assert dec_over["labels"] == "30,60,90,120,150", f"decibel meter labels should span 30~150: {dec_over}"
+            # 호스트 무대도 120 dB 초과 숫자(데모 126.8 dB)를 그대로 표시 + over-120 강조
+            host.wait_for_function("parseFloat(document.querySelector('#hostStage .decibel-max-num')?.textContent || '0') > 120", timeout=7000)
+            host.wait_for_function("document.querySelector('#hostStage .decibel-max-num')?.classList.contains('over-120')", timeout=2500)
+            assert host.locator(".decibel-scale-ticks").inner_text().split() == ["30", "60", "90", "120", "150"], f"host decibel ticks wrong: {host.locator('.decibel-scale-ticks').inner_text()}"
             aud.screenshot(path=str(SHOTS / "audience-decibel.png"))
             host.screenshot(path=str(SHOTS / "host-decibel.png"))
             remote.click("#rmStop")

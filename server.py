@@ -61,7 +61,20 @@ STROOP_COLORS = [
     {"id": "yellow", "label": "노랑", "hex": "#eab308"},
     {"id": "purple", "label": "보라", "hex": "#a855f7"},
     {"id": "orange", "label": "주황", "hex": "#f97316"},
+    {"id": "sky", "label": "하늘", "hex": "#38bdf8"},
+    {"id": "pink", "label": "분홍", "hex": "#f472b6"},
 ]
+# 🎨 색깔 눈치 게임 난이도 하/중/상 — 색 수(앞에서부터 사용) · 문제 수 · 제한 시간 · 오답 페널티 · 함정 비율 · 버튼 섞기
+# 하: 4색(빨강·파랑·초록·노랑) · 6문제 · 30초 · 오답 +0.5초 · 절반은 글자=색(쉬움)
+# 중(기본): 6색 · 8문제 · 25초 · 오답 +1초 · 전부 글자≠색 (기존과 동일)
+# 상: 8색(하늘·분홍 추가) · 10문제 · 22초 · 오답 +2초 · 전부 함정 + 매 문제 버튼 위치 섞임
+STROOP_DIFFICULTIES = ("하", "중", "상")
+STROOP_DEFAULT_DIFFICULTY = "중"
+STROOP_DIFF_CONFIG = {
+    "하": {"color_indices": [0, 1, 2, 3], "total": 6, "duration_s": 30, "penalty_ms": 500, "mismatch": 0.5, "shuffle_buttons": False},
+    "중": {"color_indices": [0, 1, 2, 3, 4, 5], "total": 8, "duration_s": 25, "penalty_ms": 1000, "mismatch": 1.0, "shuffle_buttons": False},
+    "상": {"color_indices": [0, 1, 2, 3, 4, 5, 6, 7], "total": 10, "duration_s": 22, "penalty_ms": 2000, "mismatch": 1.0, "shuffle_buttons": True},
+}
 KOREAN_CHOSUNG = [
     "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
     "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
@@ -73,7 +86,7 @@ GAMES = [
     {"key": "lucky", "icon": "🎲", "name": "럭키 드로우", "tag": "추첨", "desc": "접속자 중 추첨으로 행운의 주인공을 뽑아요!", "color": "#c084fc"},
     {"key": "balloon", "icon": "🎈", "name": "풍선 터뜨리기", "tag": "협동", "desc": "제한 시간 안에 펌프질! 100% 도달 시 팡! 시간 설정 가능.", "color": "#f472b6"},
     {"key": "reaction", "icon": "⏱️", "name": "눈감고 10초", "tag": "감각", "desc": "타이머가 3초 후 사라져요. 10.00초에 가장 가까운 승리!", "color": "#2dd4bf"},
-    {"key": "stroop", "icon": "🎨", "name": "색깔 눈치 게임", "tag": "집중", "desc": "글자의 뜻이 아니라 글자의 색과 같은 버튼을 빠르게!", "color": "#f87171"},
+    {"key": "stroop", "icon": "🎨", "name": "색깔 눈치 게임", "tag": "집중", "desc": "난이도 하(4색·6문제)·중(6색·8문제)·상(8색·10문제)! 글자 뜻이 아니라 글자 색과 같은 버튼을 빠르게!", "color": "#f87171"},
     {"key": "race", "icon": "🏃", "name": "경품 달리기 추첨", "tag": "추첨", "desc": "참가자들이 트랙을 달려 먼저 결승선을 통과한 1~5등!", "color": "#4ade80"},
     {"key": "dog", "icon": "🐶", "name": "강아지 부르기", "tag": "소리", "desc": "마이크 데시벨로 강아지를 부르거나 버튼 연타로 도전!", "color": "#fbbf24"},
     {"key": "kart", "icon": "🏎️", "name": "팀 카트 레이스", "tag": "팀전", "desc": "좌·우 3레인에서 부스터와 장애물을 피해 결승선까지!", "color": "#60a5fa"},
@@ -97,6 +110,30 @@ def normalize_clicker_difficulty(value: Any) -> str:
         if v.lower() in alias:
             return alias[v.lower()]
     return CLICKER_DEFAULT_DIFFICULTY
+
+
+def normalize_stroop_difficulty(value: Any) -> str:
+    """색깔 눈치 게임 난이도(하/중/상) 정규화 — 알 수 없으면 기본 '중'."""
+    if isinstance(value, str):
+        v = value.strip()
+        if v in STROOP_DIFFICULTIES:
+            return v
+        alias = {"low": "하", "easy": "하", "medium": "중", "normal": "중", "hard": "상", "high": "상"}
+        if v.lower() in alias:
+            return alias[v.lower()]
+    return STROOP_DEFAULT_DIFFICULTY
+
+
+def clamp_db(value: Any) -> float:
+    """데시벨 값 정규화 — 소프트웨어 상한(120 dB) 없음. 유한한 값이면 그대로, 하한만 30 dB.
+    NaN/Infinity/숫자가 아닌 값은 30 dB로 무시한다."""
+    try:
+        v = float(value)
+    except Exception:
+        return 30.0
+    if not math.isfinite(v):
+        return 30.0
+    return max(30.0, v)
 
 
 def now_ms() -> int:
@@ -717,6 +754,8 @@ class Hub:
             out.update({
                 "total": r["total"], "startedAt": r["started_at"],
                 "endsAt": r["ends_at"],
+                "stroopDifficulty": r.get("stroop_difficulty", STROOP_DEFAULT_DIFFICULTY),
+                "penaltyMs": r.get("penalty_ms", 1000),
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             })
 
@@ -1333,7 +1372,10 @@ class Hub:
             rows.sort(key=lambda x: (-int(x["finished"]), x["finishMs"] or 10**9, -x["progress"], x["wrong"]))
             return {
                 "key": key, "total": r["total"], "startedAt": r["started_at"],
-                "endsAt": r["ends_at"], "rows": rows,
+                "endsAt": r["ends_at"],
+                "stroopDifficulty": r.get("stroop_difficulty", STROOP_DEFAULT_DIFFICULTY),
+                "penaltyMs": r.get("penalty_ms", 1000),
+                "rows": rows,
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             }
         if key == "race":
@@ -1622,10 +1664,14 @@ class Hub:
         item = r["seq"][idx]
         word = STROOP_COLORS[item["word"]]["label"]
         ink = STROOP_COLORS[item["color"]]
+        order = item.get("order") or r.get("color_indices") or list(range(len(STROOP_COLORS)))
+        colors = [STROOP_COLORS[i] for i in order]
         await client.send({
             "type": "private:challenge", "game": "stroop", "index": idx,
             "total": r["total"], "word": word, "colorId": ink["id"],
-            "colorHex": ink["hex"], "colors": STROOP_COLORS,
+            "colorHex": ink["hex"], "colors": colors,
+            "difficulty": r.get("stroop_difficulty", STROOP_DEFAULT_DIFFICULTY),
+            "penaltyMs": r.get("penalty_ms", 1000),
         })
 
     # ------------------------------------------------------------------ chat / board / room settings
@@ -2069,21 +2115,28 @@ class Hub:
                         self.set_timer("main", 900, lambda rr=r: self.finish_reaction(rr))
 
         elif key == "stroop":
+            sd = r.get("stroop_difficulty", STROOP_DEFAULT_DIFFICULTY)
+            if sd == "하":
+                lo_ms, hi_ms, wrong_p = 420, 820, 0.04
+            elif sd == "상":
+                lo_ms, hi_ms, wrong_p = 560, 1120, 0.26
+            else:
+                lo_ms, hi_ms, wrong_p = 360, 760, 0.12
             for cid in demo_ids:
                 st = r["progress"].get(cid)
                 if not st or st["finished"]:
                     continue
                 if cid not in plan:
-                    plan[cid] = {"stroop_next": now + rand_int(350, 850)}
+                    plan[cid] = {"stroop_next": now + rand_int(lo_ms, hi_ms)}
                 if now >= plan[cid]["stroop_next"]:
-                    plan[cid]["stroop_next"] = now + rand_int(360, 760)
-                    if random.random() < 0.12:
+                    plan[cid]["stroop_next"] = now + rand_int(lo_ms, hi_ms)
+                    if random.random() < wrong_p:
                         st["wrong"] += 1
                     else:
                         st["progress"] += 1
                     if st["progress"] >= r["total"]:
                         st["finished"] = True
-                        st["finish_ms"] = (now - r["started_at"]) + st["wrong"] * 1000
+                        st["finish_ms"] = (now - r["started_at"]) + st["wrong"] * int(r.get("penalty_ms", 1000))
                         r["finish_order"].append(cid)
                         active = [a for a in r.get("active_ids", []) if a in r["progress"]]
                         if active and all(r["progress"][a]["finished"] for a in active):
@@ -2163,13 +2216,13 @@ class Hub:
                         self.set_timer("main", 750, lambda rr=r: self.finish_bowling(rr))
 
         elif key == "decibel":
-            targets = plan.setdefault("decibel_targets", [109.2, 104.6, 100.1, 95.7, 91.2, 86.8])
+            targets = plan.setdefault("decibel_targets", [126.8, 118.4, 109.2, 104.6, 100.1, 95.7])
             elapsed = max(0.0, (now - r["started_at"]) / 1000.0)
             ramp = min(1.0, elapsed / 5.2)
             for i, cid in enumerate(demo_ids):
                 base = targets[i % len(targets)]
                 val = 44.0 + (base - 44.0) * ramp + math.sin(now / 320.0 + i * 1.4) * 2.8
-                val = clamp(val, 30.0, 120.0)
+                val = max(30.0, val)
                 r["latest"][cid] = round(val, 1)
                 if val > r["peaks"].get(cid, 0.0):
                     r["peaks"][cid] = round(val, 1)
@@ -2514,17 +2567,27 @@ class Hub:
             return {"ok": True}
 
         if game == "stroop":
-            total = 8
+            difficulty = normalize_stroop_difficulty(cfg.get("stroopDifficulty", cfg.get("difficulty")))
+            dcfg = STROOP_DIFF_CONFIG[difficulty]
+            color_indices = list(dcfg["color_indices"])
+            total = int(dcfg["total"])
+            duration_ms = int(dcfg["duration_s"]) * 1000
             seq = []
             for _ in range(total):
-                wi = rand_int(0, len(STROOP_COLORS) - 1)
-                ci = rand_int(0, len(STROOP_COLORS) - 2)
-                if ci >= wi:
-                    ci += 1
-                seq.append({"word": wi, "color": ci})
+                wi = random.choice(color_indices)
+                if random.random() < dcfg["mismatch"]:
+                    ci = random.choice([c for c in color_indices if c != wi])
+                else:
+                    ci = wi
+                order = list(color_indices)
+                if dcfg["shuffle_buttons"]:
+                    order = shuffle(order)
+                seq.append({"word": wi, "color": ci, "order": order})
             r = {
                 "key": "stroop", "seq": seq, "total": total, "started_at": now,
-                "ends_at": now + 25000, "active_ids": active_ids,
+                "stroop_difficulty": difficulty, "penalty_ms": int(dcfg["penalty_ms"]),
+                "color_indices": color_indices,
+                "ends_at": now + duration_ms, "active_ids": active_ids,
                 "progress": {
                     cid: {"progress": 0, "wrong": 0, "finished": False, "finish_ms": None}
                     for cid in active_ids
@@ -2532,7 +2595,7 @@ class Hub:
                 "finish_order": [], "winners": [],
             }
             self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
-            self.set_timer("main", delay_ms + 25000 + 30, lambda: self.finish_stroop(r))
+            self.set_timer("main", delay_ms + duration_ms + 30, lambda: self.finish_stroop(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -3516,7 +3579,7 @@ class Hub:
                 finished = st["progress"] >= r["total"]
                 if finished:
                     st["finished"] = True
-                    st["finish_ms"] = (now - r["started_at"]) + st["wrong"] * 1000
+                    st["finish_ms"] = (now - r["started_at"]) + st["wrong"] * int(r.get("penalty_ms", 1000))
                     r["finish_order"].append(cid)
                     done_active = [a for a in r.get("active_ids", []) if a in r["progress"]]
                     if done_active and all(r["progress"][a]["finished"] for a in done_active):
@@ -3660,10 +3723,8 @@ class Hub:
         # ---------------- DECIBEL
         if key == "decibel":
             if atype == "db":
-                try:
-                    val = clamp(float(data.get("value", 30)), 30.0, 120.0)
-                except Exception:
-                    val = 30.0
+                # 🔓 120 dB 소프트웨어 상한 제거 — 유한한 값이면 그대로 기록(하한 30 dB만)
+                val = round(clamp_db(data.get("value", 30)), 1)
                 last = r["last_at"].get(cid, 0)
                 if now - last < 40:
                     return {"ok": True, "peak": r["peaks"].get(cid, 0.0), "ignored": True}
@@ -3674,7 +3735,12 @@ class Hub:
                 self.queue_broadcast()
                 return {"ok": True, "peak": round(r["peaks"].get(cid, 0.0), 1)}
             if atype == "tap":
-                fb = min(120.0, r["fallback"].get(cid, 30.0) + 2.8)
+                # 버튼 폴백도 120 dB 상한 없음 — 계속 누르면 계속 상승
+                last = r["last_at"].get(cid, 0)
+                if now - last < 25:
+                    return {"ok": True, "peak": round(r["peaks"].get(cid, 0.0), 1), "ignored": True}
+                r["last_at"][cid] = now
+                fb = round(r["fallback"].get(cid, 30.0) + 2.8, 1)
                 r["fallback"][cid] = fb
                 r["latest"][cid] = fb
                 if fb > r["peaks"].get(cid, 0.0):

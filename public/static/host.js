@@ -40,8 +40,15 @@
     if (diff === "상") return { name: "상", label: "상 · 작은 타깃 + 💣 폭탄", desc: "작은 타깃이 자주 이동! 💣 폭탄을 누르면 터치 −2 · 0.9초 정지!" };
     return { name: "중", label: "중 · 이동 타깃", desc: "타깃이 4번 터치할 때마다 무작위로 이동! 빠를수록 타깃이 조금씩 작아져요." };
   }
+  const STROOP_DIFFS = ["하", "중", "상"];
+  function stroopDiffInfo(diff) {
+    if (diff === "하") return { name: "하", chip: "하 · 4색 6문제", label: "하 · 4색 6문제 (30초)", desc: "빨강·파랑·초록·노랑 4색! 절반은 글자와 색이 같고, 6문제 · 30초 · 오답당 +0.5초 — 어린이·가족 추천!" };
+    if (diff === "상") return { name: "상", chip: "상 · 8색 10문제", label: "상 · 8색 10문제 (22초)", desc: "8색(하늘·분홍 추가) + 매 문제 버튼 위치가 섞여요! 10문제 · 22초 · 오답당 +2초." };
+    return { name: "중", chip: "중 · 6색 8문제", label: "중 · 6색 8문제 (25초)", desc: "기본 난이도! 6색 모두 글자와 색이 다른 스트룹 함정 · 8문제 · 25초 · 오답당 +1초." };
+  }
   let draft = {
     clicker: { duration: 10, clickerDifficulty: "중" },
+    stroop: { stroopDifficulty: "중" },
     ox: { question: "", answer: "O", explain: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 10 },
     chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
@@ -56,6 +63,7 @@
     }
   } catch (e) { /* ignore */ }
   if (CLICKER_DIFFS.indexOf(draft.clicker.clickerDifficulty) < 0) draft.clicker.clickerDifficulty = "중";
+  if (STROOP_DIFFS.indexOf(draft.stroop.stroopDifficulty) < 0) draft.stroop.stroopDifficulty = "중";
   function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) {} }
 
   // AudioContext (created lazily on user gesture)
@@ -805,6 +813,10 @@
         const diffNow = (state.phase !== "idle" && state.round && state.round.clickerDifficulty) || draft.clicker.clickerDifficulty || "중";
         parts.push(`현재 설정: <b>${durN}초</b> · 난이도 <b>${escapeHtml(clickerDiffInfo(diffNow).label)}</b> · <b>터치 제한 없음 ∞</b> · 한 손가락 단일 탭만 인정.`);
       }
+      if (state.activeGame === "stroop") {
+        const sdiffNow = (state.phase !== "idle" && state.round && state.round.stroopDifficulty) || draft.stroop.stroopDifficulty || "중";
+        parts.push(`난이도 <b>${escapeHtml(stroopDiffInfo(sdiffNow).label)}</b> — ${escapeHtml(stroopDiffInfo(sdiffNow).desc)}`);
+      }
       if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출.`);
       if (state.activeGame === "lucky") parts.push("당첨 공이 배출되는 순서대로 당첨! '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.");
       html = `<b>${g ? g.icon + " " + escapeHtml(g.name) : ""}</b> — ${parts.join(" ")}`;
@@ -901,6 +913,25 @@
     });
   }
 
+  function bindStroopDiffControl(rowId) {
+    const row = document.getElementById(rowId);
+    if (!row) return;
+    row.querySelectorAll(".preset-chip").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const diff = STROOP_DIFFS.indexOf(b.dataset.diff) >= 0 ? b.dataset.diff : "중";
+        draft.stroop.stroopDifficulty = diff;
+        row.querySelectorAll(".preset-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+        const info = stroopDiffInfo(diff);
+        const nowEl = document.getElementById("stroopDiffNow");
+        if (nowEl) nowEl.textContent = info.label;
+        const noteEl = document.getElementById("stroopDiffNote");
+        if (noteEl) noteEl.textContent = info.desc;
+        saveDraft();
+        updateProgressNote();
+      });
+    });
+  }
+
   function renderConfigPanel(key) {
     const el = els.configPanel;
     if (!key) {
@@ -929,6 +960,17 @@
     } else if (key === "ox") {
       html += Q.oxConfigHtml("ox", draft.ox);
       html += oxPointsBoxHtml();
+    } else if (key === "stroop") {
+      const sdiff = stroopDiffInfo(draft.stroop.stroopDifficulty || "중");
+      html += `<label class="field-label">🎨 색깔 눈치 난이도 <b id="stroopDiffNow" style="color:var(--yellow)">${escapeHtml(sdiff.label)}</b></label>
+        <div class="preset-row" id="stroopDiffRow">
+          ${STROOP_DIFFS.map(function (d) {
+            const info = stroopDiffInfo(d);
+            return `<button type="button" class="preset-chip ${sdiff.name === d ? "active" : ""}" data-diff="${d}">${escapeHtml(info.chip)}</button>`;
+          }).join("")}
+        </div>
+        <div class="small muted" id="stroopDiffNote" style="margin-bottom:8px">${escapeHtml(sdiff.desc)}</div>`;
+      html += `<div class="config-note">🎯 글자의 <b>뜻</b>이 아니라 <b>글자 색</b>과 같은 버튼을 빠르게! 완주 시간 + 오답 페널티로 <b>1~5등</b>을 정해요.</div>`;
     } else if (key === "chosung") {
       html += Q.chosungConfigHtml("cs", draft.chosung);
       html += chosungPointsBoxHtml();
@@ -937,12 +979,12 @@
       html += `<div class="config-note">⏱ <b>${draft.balloon.duration}초</b> 카운트다운! 압력이 <b>100%</b>에 도달하면 즉시 💥팡!, 시간이 먼저 끝나면 그 시점의 <b>최종 압력</b>으로 <b>상위 5명(1~5등)</b> 결과를 정합니다. 팀전에서는 두 팀 풍선이 경쟁해요.</div>`;
     } else if (key === "decibel") {
       html += durationControlHtml("decibelDur", [10, 15, 20], draft.decibel.duration, 5, 60, "데시벨 배틀 시간");
-      html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
+      html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! <b>120 dB 상한 없음</b> — 큰 소리로 외치면 계속 올라가요! 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
     } else {
       const notes = {
         lucky: "<b>로또 추첨기</b>가 당첨 공을 하나씩 배출! <b>당첨 인원</b>만큼 뽑히며, '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.",
         reaction: "시작 후 <b>3초 동안 타이머 표시</b> → 사라짐 → 참가자들이 10.00초에 가장 가깝게 STOP! 상위 1~5등 결과 표시.",
-        stroop: "총 <b>8문제</b>. 글자의 뜻이 아니라 <b>글자 색</b>과 같은 색 버튼을 누르세요. 완주 시간 + 오답당 1초 페널티로 순위 결정!",
+        stroop: "총 <b>8문제</b> 기본 난이도(중) — 위에서 난이도 하/중/상 중 선택! 완주 시간 + 오답당 페널티로 순위 결정!",
         race: "참가자 전원이 트랙을 달리고, 먼저 결승선을 통과한 <b>상위 5명(1~5등)</b> 결과를 보여줘요!",
         dog: "<b>15초</b> 동안 마이크로 가장 크게 강아지를 부르거나, 조용한 환경에서는 🐶 버튼 연타로 도전! 상위 1~5등 결과 표시.",
         kart: "<b>3레인</b> 카트 레이스. 좌/우로 레인을 바꿔 💨부스터를 먹고 🪨장애물을 피하세요. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정.",
@@ -957,6 +999,7 @@
       bindDurationControl("clickerDur", draft.clicker, 5, 180);
       bindClickerDiffControl("clickerDiffRow");
     }
+    if (key === "stroop") bindStroopDiffControl("stroopDiffRow");
     if (key === "balloon") bindDurationControl("balloonDur", draft.balloon, 5, 180);
     if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
     if (key === "ox") {
@@ -1086,6 +1129,7 @@
     let cfg = {};
     const setDone = state.phase === "ended" && state.round && !state.round.preview && state.round.setComplete;
     if (key === "clicker") cfg = { duration: draft.clicker.duration, clickerDifficulty: draft.clicker.clickerDifficulty || "중" };
+    else if (key === "stroop") cfg = { stroopDifficulty: draft.stroop.stroopDifficulty || "중" };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
     else if (key === "ox") {
@@ -1139,7 +1183,7 @@
     return `<span class="gs-timer" id="gsTimer" data-ends-at="${round.endsAt || 0}" data-mode="countdown">${text || ""}</span>`;
   }
 
-  function winnerExtra(w, key) {
+  function winnerExtra(w, key, round) {
     if (key === "clicker" && w.count != null) return w.count + "회";
     if (key === "balloon" && w.pumps != null) return w.pumps + "펌프";
     if (key === "reaction" && w.elapsed != null) return `${Number(w.elapsed).toFixed(2)}초 · 오차 ${Number(w.diff).toFixed(3)}초`;
@@ -1148,7 +1192,7 @@
     if (key === "snowball" && w.score != null) return w.score + "점";
     if (key === "bowling" && w.total != null) return w.total + "핀";
     if (key === "decibel" && w.peakDb != null) return Number(w.peakDb).toFixed(1) + " dB";
-    if (key === "stroop" && w.progress != null) return w.progress + "/8문제";
+    if (key === "stroop" && w.progress != null) return w.progress + "/" + ((round && round.total) || 8) + "문제";
     if (key === "ox" && w.choice) return "정답 " + w.choice;
     return "";
   }
@@ -1165,7 +1209,7 @@
       </div>`;
     }
     return `<div class="winners-strip">` + round.winners.slice(0, 5).map(function (w, i) {
-      const extra = winnerExtra(w, round.key);
+      const extra = winnerExtra(w, round.key, round);
       return `<span class="winner-pill rank-${i + 1}">
         <span class="rank">${i + 1}</span>
         <span>${escapeHtml(w.name)}</span>
@@ -1549,7 +1593,10 @@
     else if (key === "stroop") {
       timerHtml = defaultTimer();
       const rows = (r.rows || []).slice(0, 10);
-      bodyHtml = `<div class="stroop-grid">
+      const sdiff = stroopDiffInfo(r.stroopDifficulty || "중");
+      const penaltySec = (Number(r.penaltyMs) || 1000) / 1000;
+      bodyHtml = `<div class="stroop-meta-row"><span class="clicker-diff-tag">🎯 난이도 ${escapeHtml(sdiff.label)}</span><span class="clicker-cap-tag">오답당 +${penaltySec}초</span></div>
+        <div class="stroop-grid">
         ${rows.length ? rows.map(function (x) {
           return `<div class="stroop-row">
             <div class="sr-name">${escapeHtml(x.name)}</div>
@@ -1558,7 +1605,7 @@
             <div class="sr-wrong">${x.wrong ? "✗" + x.wrong : ""}</div>
           </div>`;
         }).join("") : `<div class="empty-note">참가자가 없어요.</div>`}
-        <div class="small muted" style="text-align:center;margin-top:4px">글자의 <b>뜻</b>이 아니라 <b>글자 색</b>과 같은 버튼을 누르세요! · 8문제 완주 + 오답 1개당 1초</div>
+        <div class="small muted" style="text-align:center;margin-top:4px">글자의 <b>뜻</b>이 아니라 <b>글자 색</b>과 같은 버튼을 누르세요! · ${r.total}문제 완주 + 오답 1개당 ${penaltySec}초</div>
       </div>`;
     }
 
@@ -1728,7 +1775,10 @@
       }).sort(function (a, b) { return b.peak - a.peak; });
       const top = items[0] || { name: "아직 없음", peak: 0, live: 30 };
       const maxLive = Math.max(30, ...items.map(function (x) { return x.live; }));
-      const needlePct = Math.max(0, Math.min(100, ((maxLive - 30) / 90) * 100));
+      // 미터 눈금은 30~150 dB 고정, 120 dB를 넘으면 숫자·미터가 불타오르는 강조(값 자체는 상한 없음)
+      const DB_SCALE_MIN = 30, DB_SCALE_MAX = 150;
+      const needlePct = Math.max(0, Math.min(100, ((maxLive - DB_SCALE_MIN) / (DB_SCALE_MAX - DB_SCALE_MIN)) * 100));
+      const dbHot = maxLive > 120 || top.peak > 120;
       let rightPanel;
       if (st.phase === "ended") {
         rightPanel = `<div class="decibel-top5">
@@ -1749,7 +1799,7 @@
             return `<div class="decibel-live-row">
               <span class="avatar-dot team-${x.team === "B" ? "b" : "a"}">${escapeHtml(initial)}</span>
               <span class="dl-name">${escapeHtml(x.name)}</span>
-              <div class="dl-track"><div class="dl-fill" style="width:${Math.max(2, Math.round((x.peak - 30) / 90 * 100))}%"></div></div>
+              <div class="dl-track"><div class="dl-fill" style="width:${Math.max(2, Math.min(100, Math.round((x.peak - DB_SCALE_MIN) / (DB_SCALE_MAX - DB_SCALE_MIN) * 100)))}%"></div></div>
               <span class="dl-val">${x.peak > 0 ? x.peak.toFixed(1) + " dB" : "—"}</span>
             </div>`;
           }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
@@ -1758,11 +1808,11 @@
       bodyHtml = `<div class="decibel-top">
           <div class="decibel-hero-box">
             <div class="live-eyebrow" style="margin-bottom:0"><span class="live-dot"></span> LIVE PEAK</div>
-            <div class="decibel-max-line"><span class="decibel-max-num">${top.peak > 0 ? top.peak.toFixed(1) : "—"}</span><span class="decibel-max-unit">dB</span></div>
+            <div class="decibel-max-line"><span class="decibel-max-num ${dbHot ? "over-120" : ""}">${top.peak > 0 ? top.peak.toFixed(1) : "—"}</span><span class="decibel-max-unit">dB</span></div>
             <div class="decibel-max-name">${escapeHtml(top.peak > 0 ? top.name : "소리를 질러 주세요!")}</div>
             <div class="decibel-hero-name">실시간 최고 음량 <b style="color:#fff">${maxLive.toFixed(1)} dB</b></div>
-            <div class="decibel-scale"><div class="decibel-scale-needle" style="left:${needlePct}%"></div></div>
-            <div class="decibel-scale-ticks"><span>30</span><span>50</span><span>70</span><span>90</span><span>110</span><span>120</span></div>
+            <div class="decibel-scale ${dbHot ? "over-120" : ""}"><div class="decibel-scale-needle" style="left:${needlePct}%"></div></div>
+            <div class="decibel-scale-ticks"><span>30</span><span>60</span><span>90</span><span>120</span><span>150</span></div>
             <div class="decibel-hero-name">📢 가장 큰 소리로 Peak dB를 남기세요! <b style="color:var(--yellow)">Top 5 시상</b></div>
             <div class="decibel-mic-tip">🎤 마이크 <b>'허용'</b> 눌러주세요 · 카톡은 <b>'다른 브라우저로 열기'</b></div>
           </div>

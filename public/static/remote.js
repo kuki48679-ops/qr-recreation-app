@@ -23,8 +23,15 @@
     if (diff === "상") return { name: "상", label: "상 · 작은 타깃 + 💣", desc: "작은 타깃이 자주 이동! 💣 폭탄을 누르면 터치 −2 · 0.9초 정지!" };
     return { name: "중", label: "중 · 이동 타깃", desc: "타깃이 4번 터치할 때마다 무작위로 이동! 빠를수록 작아져요." };
   }
+  const STROOP_DIFFS = ["하", "중", "상"];
+  function stroopDiffInfo(diff) {
+    if (diff === "하") return { name: "하", chip: "하 · 4색 6문제", label: "하 · 4색 6문제 (30초)", desc: "빨강·파랑·초록·노랑 4색! 절반은 글자=색 · 6문제 · 30초 · 오답당 +0.5초." };
+    if (diff === "상") return { name: "상", chip: "상 · 8색 10문제", label: "상 · 8색 10문제 (22초)", desc: "8색(하늘·분홍) + 매 문제 버튼 위치 섞임 · 10문제 · 22초 · 오답당 +2초." };
+    return { name: "중", chip: "중 · 6색 8문제", label: "중 · 6색 8문제 (25초)", desc: "기본! 6색 모두 글자≠색 함정 · 8문제 · 25초 · 오답당 +1초." };
+  }
   let draft = {
     clicker: { duration: 10, clickerDifficulty: "중" },
+    stroop: { stroopDifficulty: "중" },
     ox: { question: "", answer: "O", explain: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 10 },
     chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
@@ -39,6 +46,7 @@
     }
   } catch (e) { /* ignore */ }
   if (CLICKER_DIFFS.indexOf(draft.clicker.clickerDifficulty) < 0) draft.clicker.clickerDifficulty = "중";
+  if (STROOP_DIFFS.indexOf(draft.stroop.stroopDifficulty) < 0) draft.stroop.stroopDifficulty = "중";
   function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) {} }
 
   const els = {
@@ -414,6 +422,8 @@
         const peaks = Object.values(r.peaks || {});
         const top = peaks.length ? Math.max.apply(null, peaks) : 0;
         rnState = `📢 최고 ${top ? top.toFixed(1) + " dB" : "기록 대기"} · ${r.duration}초 라운드`;
+      } else if (st.activeGame === "stroop") {
+        rnState = `${rnState} · 🎨 난이도 ${r.stroopDifficulty || "중"} (${r.total || 8}문제)`;
       }
     } else if (st.phase === "ended") {
       phaseLabel = "ENDED"; phaseText = "종료";
@@ -775,6 +785,7 @@
       const maxProg = list.reduce(function (a, x) { return Math.max(a, x.progress || 0); }, 0);
       const wrongN = list.reduce(function (a, x) { return a + (x.wrong || 0); }, 0);
       out.chips = [
+        { l: "난이도", v: r.stroopDifficulty || "중", tone: "cyan" },
         { l: "완주", v: finishedN + "명", tone: finishedN ? "cyan" : "" },
         { l: "최고", v: maxProg + "/" + total + "문제", tone: "yellow" },
         { l: "총 오답", v: wrongN + "회" },
@@ -943,7 +954,7 @@
       out.rows = list.slice(0, 5).map(function (x) {
         const w = wm[x.cid];
         return mkRow(x.cid, pm, x.peak > 0 ? x.peak.toFixed(1) + " dB" : "—", {
-          name: x.name, team: x.team, bar: x.peak > 0 ? Math.max(2, Math.min(100, ((x.peak - 30) / 90) * 100)) : 0,
+          name: x.name, team: x.team, bar: x.peak > 0 ? Math.max(2, Math.min(100, ((x.peak - 30) / 120) * 100)) : 0,
           winner: !!w,
         });
       });
@@ -1130,6 +1141,17 @@
         <div class="small muted" id="rmClickerDiffNote" style="margin-bottom:8px">${escapeHtml(cdiff.desc)}</div>`;
       html += `<label class="field-label">⚡ 터치터치 시간 <b id="rmClickerDurLabel" style="color:var(--yellow)">${draft.clicker.duration}초</b></label>` + durationHtml("rmClickerDur", [10, 30], draft.clicker.duration, 5, 180) +
         `<div class="config-note"><b>10초·30초</b> 프리셋 또는 5~180초 직접 입력! <b>터치 수 제한 없음(∞)</b> · 한 손가락 단일 탭만 인정 · 가장 많이 누른 <b>상위 5명(1~5등)</b>이 결과에 표시됩니다!</div>`;
+    } else if (key === "stroop") {
+      const sdiff = stroopDiffInfo(draft.stroop.stroopDifficulty || "중");
+      html += `<label class="field-label">🎨 색깔 눈치 난이도 <b id="rmStroopDiffLabel" style="color:var(--yellow)">${escapeHtml(sdiff.label)}</b></label>
+        <div class="preset-row" id="rmStroopDiffRow">
+          ${STROOP_DIFFS.map(function (d) {
+            const info = stroopDiffInfo(d);
+            return `<button type="button" class="preset-chip ${sdiff.name === d ? "active" : ""}" data-diff="${d}">${escapeHtml(info.chip)}</button>`;
+          }).join("")}
+        </div>
+        <div class="small muted" id="rmStroopDiffNote" style="margin-bottom:8px">${escapeHtml(sdiff.desc)}</div>`;
+      html += `<div class="config-note">글자 뜻 말고 <b>글자 색</b>과 같은 버튼을 빠르게! 완주 시간 + 오답 페널티로 <b>1~5등</b>!</div>`;
     } else if (key === "balloon") {
       html += `<label class="field-label">🎈 풍선 터뜨리기 제한 시간 <b id="rmBalloonDurLabel" style="color:var(--yellow)">${draft.balloon.duration}초</b></label>` +
         durationHtml("rmBalloonDur", [15, 20, 30, 40, 60], draft.balloon.duration, 5, 180) +
@@ -1137,7 +1159,7 @@
     } else if (key === "decibel") {
       html += `<label class="field-label">📢 데시벨 배틀 시간 <b id="rmDecibelDurLabel" style="color:var(--yellow)">${draft.decibel.duration}초</b></label>` +
         durationHtml("rmDecibelDur", [10, 15, 20], draft.decibel.duration, 5, 60) +
-        `<div class="config-note">최고 데시벨 <b>Top 5</b> 시상!</div>`;
+        `<div class="config-note">최고 데시벨 <b>Top 5</b> 시상! <b>120 dB 상한 없음</b> — 큰 소리로 외치면 계속 올라가요!</div>`;
     } else if (key === "ox") {
       html += Q.oxConfigHtml("rmOx", draft.ox);
       html += `<button type="button" class="btn yellow block" id="rmRevealBtn" disabled>⭕❌ 정답 공개</button>`;
@@ -1168,7 +1190,7 @@
       const notes = {
         lucky: "🎱 로또 추첨기! 참가자의 <b>입장명</b>이 적힌 로또 공이 섞이고, 당첨 공이 트레이로 하나씩 나와요. 당첨 인원만큼 뽑혀요.",
         reaction: "⏱️ 시작 후 <b>3초 동안 타이머 표시 → 사라짐</b>. 참가자가 10.00초에 가장 가깝게 STOP! 상위 1~5등 결과 표시.",
-        stroop: "🎨 8문제! 글자 뜻이 아니라 <b>글자 색</b>과 같은 버튼을 빠르게. 완주 시간 + 오답당 1초 페널티.",
+        stroop: "🎨 난이도 하/중/상 중 선택! 글자 뜻이 아니라 <b>글자 색</b>과 같은 버튼을 빠르게. 완주 시간 + 오답 페널티.",
         race: "🏃 참가자 전원 달리기! 먼저 결승선을 통과한 <b>상위 5명(1~5등)</b> 결과를 보여줘요!",
         dog: "🐶 15초 동안 마이크 데시벨 또는 버튼 연타로 강아지 부르기! 상위 1~5등 결과 표시.",
         kart: "🏎️ 좌·우 3레인 카트 레이스! 💨부스터 / 🪨장애물. 팀전에서는 두 팀 평균 진행률로 우승 팀 결정.",
@@ -1195,6 +1217,20 @@
       });
     }
     if (key === "balloon") bindDuration("rmBalloonDur", draft.balloon, 5, 180, "rmBalloonDurLabel");
+    if (key === "stroop") {
+      const diffRow = document.getElementById("rmStroopDiffRow");
+      if (diffRow) diffRow.querySelectorAll(".preset-chip").forEach(function (b) {
+        b.addEventListener("click", function () {
+          const diff = STROOP_DIFFS.indexOf(b.dataset.diff) >= 0 ? b.dataset.diff : "중";
+          draft.stroop.stroopDifficulty = diff;
+          diffRow.querySelectorAll(".preset-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+          const info = stroopDiffInfo(diff);
+          const lb = document.getElementById("rmStroopDiffLabel"); if (lb) lb.textContent = info.label;
+          const nt = document.getElementById("rmStroopDiffNote"); if (nt) nt.textContent = info.desc;
+          saveDraft(); toast(`색깔 눈치 난이도: ${info.label}`, "ok", 1100);
+        });
+      });
+    }
     if (key === "decibel") bindDuration("rmDecibelDur", draft.decibel, 5, 60, "rmDecibelDurLabel");
     if (key === "ox") {
       Q.bindOxConfig("rmOx", draft.ox, {
@@ -1335,6 +1371,7 @@
     let cfg = {};
     const setDone = state.phase === "ended" && state.round && !state.round.preview && state.round.setComplete;
     if (key === "clicker") cfg = { duration: draft.clicker.duration, clickerDifficulty: draft.clicker.clickerDifficulty || "중" };
+    else if (key === "stroop") cfg = { stroopDifficulty: draft.stroop.stroopDifficulty || "중" };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
     else if (key === "ox") {
@@ -1531,7 +1568,7 @@
     if (key === "stroop") {
       const rows = (r.rows || []).slice(0, 6);
       const total = r.total || 8;
-      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎨 색깔 눈치 게임</span>${timer}</div>
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🎨 색깔 눈치 게임 <small class="rms-diff">난이도 ${escapeHtml(r.stroopDifficulty || "중")} · ${total}문제</small></span>${timer}</div>
         <div class="rms-bars">${rows.length ? rows.map(function (x, i) {
           return `<div class="rms-bar-row">
             <span class="rms-bar-rank">${i + 1}</span>
@@ -1583,7 +1620,7 @@
       return `${endRibbon}<div class="rms-head-row"><span class="rms-title">${isDog ? "🐶 강아지 부르기" : "📢 데시벨 배틀"}</span>${timer}</div>
         <div class="rms-sound-hero"><span class="rms-sound-ico">${isDog ? "🐶" : "📢"}</span><b>${top && top.v > 0 ? top.v.toFixed(1) : "0.0"}</b><small>${isDog ? "/100" : "dB"}</small></div>
         <div class="rms-bars">${list.length ? list.map(function (x, i) {
-          const w = isDog ? Math.min(100, x.v) : Math.max(2, Math.min(100, ((x.v - 30) / 90) * 100));
+          const w = isDog ? Math.min(100, x.v) : Math.max(2, Math.min(100, ((x.v - 30) / 120) * 100));
           return `<div class="rms-bar-row">
             <span class="rms-bar-rank">${i + 1}</span>
             <span class="rms-bar-name">${escapeHtml(x.name)}</span>

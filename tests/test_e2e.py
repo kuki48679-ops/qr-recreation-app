@@ -346,6 +346,79 @@ async def run_tests():
         await clicker_diff_case({}, "중")
         print("   OK: 터치터치 999 제한 해제(1,200회·폭탄 후 재증가), 난이도 하/중/상 + 기본·알수없음→중 동기화 verified")
 
+        # 🎨 색깔 눈치 게임(stroop): 난이도 하/중/상 + 완주 + 페널티 계산
+        print("5c) 🎨 색깔 눈치 게임 — 난이도 하(4색·6문제·30초)/중(6색·8문제·25초)/상(8색·10문제·22초) ...")
+        async def latest_stroop_challenge(timeout: float = 3.0) -> dict:
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                chs = [e for e in aud.events if e.get("type") == "private:challenge" and e.get("game") == "stroop" and not e.get("finished")]
+                if chs:
+                    # wait until a challenge with a fresh index arrives (previous one is popped below)
+                    ch = chs[-1]
+                    aud.events.remove(ch)
+                    return ch
+                await asyncio.sleep(0.02)
+            raise AssertionError("stroop challenge event timed out")
+
+        await remote.rpc("game:select", game="stroop")
+        await host.wait_state(lambda s: s["activeGame"] == "stroop" and s["phase"] == "idle", label="stroop difficulty idle")
+
+        async def stroop_diff_case(diff, exp_colors, exp_total, exp_dur_s, exp_penalty_ms):
+            rr = await remote.rpc("game:start", game="stroop", config={"stroopDifficulty": diff})
+            assert_true(rr["ok"], f"stroop {diff} start failed: {rr}")
+            hs = await host.wait_state(lambda s: s["activeGame"] == "stroop" and s["phase"] == "playing", timeout=5, label=f"stroop {diff} playing")
+            rd = hs["round"]
+            assert_true(rd.get("stroopDifficulty") == diff and rd.get("total") == exp_total and rd.get("penaltyMs") == exp_penalty_ms,
+                        f"stroop {diff} round meta wrong: diff={rd.get('stroopDifficulty')} total={rd.get('total')} pen={rd.get('penaltyMs')}")
+            assert_true(abs((rd["endsAt"] - rd["startedAt"]) - exp_dur_s * 1000) < 50, f"stroop {diff} duration wrong: {rd['endsAt'] - rd['startedAt']}")
+            ast = await aud.wait_state(lambda s: s["activeGame"] == "stroop" and s["phase"] == "playing" and (s.get("round") or {}).get("stroopDifficulty") == diff, timeout=3, label=f"stroop {diff} audience")
+            assert_true(ast["round"].get("total") == exp_total and ast["round"].get("penaltyMs") == exp_penalty_ms, f"audience stroop meta wrong: {ast['round']}")
+            # 소탄 슬림 공유 payload에는 seq/정답이 누설되지 않는다
+            assert_true("seq" not in ast["round"] and "word" not in ast["round"], f"slim audience payload leaked stroop seq: {list(ast['round'].keys())}")
+            # 1문제 일부러 틀리고 나머지 전부 맞히며 완주
+            ch = await latest_stroop_challenge()
+            assert_true(len(ch.get("colors") or []) == exp_colors and ch.get("total") == exp_total and ch.get("difficulty") == diff,
+                        f"stroop {diff} challenge wrong: colors={len(ch.get('colors') or [])} total={ch.get('total')} diff={ch.get('difficulty')}")
+            assert_true(ch.get("penaltyMs") == exp_penalty_ms, f"challenge penaltyMs wrong: {ch}")
+            orders = [tuple(c["id"] for c in ch["colors"])]
+            ink_label = next(c["label"] for c in ch["colors"] if c["id"] == ch["colorId"])
+            if diff == "중":
+                assert_true(ch["word"] != ink_label, f"중 mode must always be a Stroop mismatch: word={ch['word']} ink={ink_label}")
+            wrong_id = next(c["id"] for c in ch["colors"] if c["id"] != ch["colorId"])
+            r = await aud.rpc("game:action", action={"type": "color", "index": ch["index"], "colorId": wrong_id})
+            assert_true(r["ok"] and r.get("correct") is False and r.get("wrong") == 1, f"stroop {diff} wrong answer should count wrong: {r}")
+            # 같은 문제를 다시 시도 — 이제 정답을 계속 눌러 완주
+            for step in range(exp_total):
+                r = await aud.rpc("game:action", action={"type": "color", "index": ch["index"], "colorId": ch["colorId"]})
+                assert_true(r["ok"] and r.get("correct") is True and r.get("progress") == step + 1, f"stroop {diff} correct answer rejected at {step}: {r}")
+                if r.get("finished"):
+                    break
+                ch = await latest_stroop_challenge()
+                orders.append(tuple(c["id"] for c in ch["colors"]))
+            assert_true(r.get("finished") is True and r.get("progress") == exp_total, f"stroop {diff} did not finish all {exp_total}: {r}")
+            hs = await host.wait_state(lambda s: s["phase"] == "ended" and s["activeGame"] == "stroop", timeout=4, label=f"stroop {diff} auto ended")
+            wr = hs["round"]["winners"]
+            assert_true(wr and wr[0]["clientId"] == client_id and wr[0]["progress"] == exp_total and wr[0]["wrong"] == 1, f"stroop {diff} winner wrong: {wr}")
+            # 오답 1개 → 페널티가 난이도별 0.5 / 1 / 2초 반영
+            assert_true(wr[0]["finishMs"] >= exp_penalty_ms - 200, f"stroop {diff} penalty not applied: finishMs={wr[0]['finishMs']}")
+            if diff == "상":
+                assert_true(len(set(orders)) >= 2, f"상 mode should shuffle button order across questions: {orders[:3]}")
+            print(f"   OK: 색깔 눈치 {diff} — {exp_colors}색 · {exp_total}문제 · {exp_dur_s}초 · 오답 +{exp_penalty_ms / 1000}초 · 완주 {wr[0]['finishMs'] / 1000:.2f}초")
+            await remote.rpc("game:winners:reset")
+            await host.wait_state(lambda s: s["drawnCount"] == 0, label=f"stroop {diff} winners reset")
+
+        await stroop_diff_case("하", 4, 6, 30, 500)
+        await stroop_diff_case("상", 8, 10, 22, 2000)
+        await stroop_diff_case("중", 6, 8, 25, 1000)
+        # 알 수 없는 값은 기본 중으로 정규화
+        rr = await remote.rpc("game:start", game="stroop", config={"stroopDifficulty": "아무값"})
+        assert_true(rr["ok"], rr)
+        hs = await host.wait_state(lambda s: s["activeGame"] == "stroop" and s["phase"] == "playing" and s["round"].get("stroopDifficulty") == "중", timeout=5, label="stroop unknown->중")
+        assert_true(hs["round"]["total"] == 8, "unknown stroop difficulty should default to 중 8문제")
+        await remote.rpc("game:control", action="finish")
+        await host.wait_state(lambda s: s["phase"] == "ended", timeout=3, label="stroop unknown ended")
+        print("   OK: 색깔 눈치 난이도 동기화(/host·/remote·/join) · 알수없음→중 · 슬림 관객 payload 유지 verified")
+
         # ------------------------------------------------------------ 6. Real player mechanics
         print("6) Real-player mechanics (OX, 초성, 눈감고 10초, 풍선 pop & timer expiry, 데시벨 mic/fallback) ...")
         # OX
@@ -472,7 +545,7 @@ async def run_tests():
         brow = (ast.get("my") or {}).get("standing")
         assert_true(isinstance(brow, dict) and brow["clientId"] == client_id and brow["rank"] == 1 and brow.get("pumps") == 2, f"balloon own standing wrong: {brow}")
 
-        # Decibel — real dB + fallback tap, then Top 1 with one real player
+        # Decibel — real dB > 120 accepted (no 120 dB cap) + fallback tap > 120 + garbage guard, then Top 1 with one real player
         await remote.rpc("game:select", game="decibel")
         await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "idle", label="decibel idle")
         r = await remote.rpc("game:start", game="decibel", config={"duration": 8})
@@ -480,17 +553,34 @@ async def run_tests():
         await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "playing", timeout=5, label="decibel playing")
         await aud.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "playing", label="aud decibel playing")
         r = await aud.rpc("game:action", action={"type": "db", "value": 104.2})
-        assert_true(r["ok"] and r["peak"] >= 104.2, r)
-        r = await aud.rpc("game:action", action={"type": "tap"})
-        assert_true(r["ok"] and r["peak"] >= 104.2, r)
-        await host.wait_state(lambda s: s["round"]["peaks"].get(client_id, 0) >= 104.2, label="decibel peak recorded")
+        assert_true(r["ok"] and abs(r["peak"] - 104.2) < 0.05, r)
+        # 📢 버튼 폴백: 계속 누르면 120 dB를 넘어 계속 상승 (상한 없음)
+        await asyncio.sleep(0.06)
+        for _ in range(36):
+            r = await aud.rpc("game:action", action={"type": "tap"})
+            await asyncio.sleep(0.03)
+        assert_true(r["ok"] and r["peak"] > 120, f"decibel tap fallback should pass 120 dB: {r}")
+        await asyncio.sleep(0.06)
+        # 실제 dB 135.4 → 120으로 잘리지 않고 그대로 기록
+        r = await aud.rpc("game:action", action={"type": "db", "value": 135.4})
+        assert_true(r["ok"] and abs(r["peak"] - 135.4) < 0.05, f"dB 135.4 must not be clamped to 120: {r}")
+        await asyncio.sleep(0.06)
+        # 깨진 값(NaN/음수)은 무시되고 최고 기록을 덮어쓰지 않는다
+        r = await aud.rpc("game:action", action={"type": "db", "value": "NaN"})
+        assert_true(r["ok"] and abs(r["peak"] - 135.4) < 0.05, f"NaN dB must be ignored: {r}")
+        await asyncio.sleep(0.06)
+        r = await aud.rpc("game:action", action={"type": "db", "value": -50})
+        assert_true(r["ok"] and abs(r["peak"] - 135.4) < 0.05, f"negative dB must not overwrite the peak: {r}")
+        hst = await host.wait_state(lambda s: s["round"]["peaks"].get(client_id, 0) >= 135.4, label="decibel peak >120 recorded")
+        assert_true(abs(hst["round"]["peaks"][client_id] - 135.4) < 0.05, f"host decibel peak was clamped: {hst['round']['peaks']}")
         await remote.rpc("game:control", action="finish")
         hst = await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="decibel ended")
-        assert_true(len(hst["round"]["winners"]) == 1 and abs(hst["round"]["winners"][0]["peakDb"] - 104.2) < 0.2 and "points" not in hst["round"]["winners"][0], f"decibel real winner wrong: {hst['round']['winners']}")
+        assert_true(len(hst["round"]["winners"]) == 1 and abs(hst["round"]["winners"][0]["peakDb"] - 135.4) < 0.2 and "points" not in hst["round"]["winners"][0], f"decibel real winner wrong: {hst['round']['winners']}")
         ast = await aud.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "ended", label="aud decibel ended")
         drow = (ast.get("my") or {}).get("standing")
-        assert_true(isinstance(drow, dict) and drow["clientId"] == client_id and drow["rank"] == 1 and abs(drow.get("peakDb", 0) - 104.2) < 0.2 and "dB" in drow["extra"], f"decibel own standing wrong: {drow}")
-        print("   OK: OX, 초성 auto-end, 눈감고 10초 guard, 풍선 40초/pop & 5초 time-expiry, 데시벨 104.2 dB peak")
+        assert_true(isinstance(drow, dict) and drow["clientId"] == client_id and drow["rank"] == 1 and abs(drow.get("peakDb", 0) - 135.4) < 0.2 and "135.4 dB" in drow["extra"], f"decibel own standing >120 wrong: {drow}")
+        assert_true((ast.get("my") or {}).get("peak") is not None and abs(ast["my"]["peak"] - 135.4) < 0.2, f"audience my.peak >120 wrong: {ast.get('my')}")
+        print("   OK: OX, 초성 auto-end, 눈감고 10초 guard, 풍선 40초/pop & 5초 time-expiry, 데시벨 104.2→135.4 dB(상한 없음)·버튼 폴백 120 돌파 verified")
 
         # ------------------------------------------------------------ 7. Demo mode
         print("7) 🤖 Demo mode (6 virtual participants) ...")
@@ -644,6 +734,7 @@ async def run_tests():
         await host.wait_state(lambda s: s["activeGame"] == "decibel" and s["phase"] == "idle", label="demo decibel idle")
         await start_playing("decibel", {"duration": 10})
         await host.wait_state(lambda s: max(s["round"]["peaks"].values(), default=0) > 50, timeout=4, label="demo decibel dB")
+        await host.wait_state(lambda s: max(s["round"]["peaks"].values(), default=0) > 120, timeout=9, label="demo decibel dB > 120")
         hst = await finish_if_playing("decibel")
         winners = hst["round"]["winners"]
         assert_true(len(winners) == 5, f"decibel Top 5 expected, got {len(winners)}: {winners}")
@@ -652,6 +743,7 @@ async def run_tests():
         assert_true([w["peakDb"] for w in winners] == sorted([w["peakDb"] for w in winners], reverse=True), "decibel Top5 not sorted desc")
         assert_true(all(w.get("team") in ("A", "B") and w.get("name") for w in winners), "decibel winner team/name missing")
         print(f"   OK: decibel Top 5 → {[(w['name'], w['peakDb']) for w in winners]}")
+        assert_true(winners[0]["peakDb"] > 120, f"demo decibel peak should exceed 120 dB without a cap: {winners}")
         print("   OK: all 13 games ran in demo mode with live virtual actions")
 
         # ------------------------------------------------------------ 8. Demo OFF cleanup

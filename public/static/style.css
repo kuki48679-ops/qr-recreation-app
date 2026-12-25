@@ -359,6 +359,10 @@ label.field-label { display: block; font-size: 12px; color: var(--muted); font-w
 .decibel-scale { position: relative; height: clamp(30px, 4vw, 52px); border-radius: 99px; overflow: hidden; background: linear-gradient(90deg, #1c8cff 0%, #35d6ff 20%, #4be38a 42%, #ffd84d 63%, #ff8a4c 80%, #ff3d6e 100%); border: 2px solid rgba(255,255,255,0.25); }
 .decibel-scale-needle { position: absolute; top: -4px; bottom: -4px; width: 5px; background: #fff; border-radius: 5px; box-shadow: 0 0 14px #fff; transition: left 0.12s ease; transform: translateX(-50%); }
 .decibel-scale-ticks { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--muted); padding: 0 2px; }
+/* 🔥 120 dB 돌파 강조 — 숫자·미터가 불타오름 (값은 상한 없이 계속 상승) */
+.decibel-max-num.over-120, .decibel-peak-num.over-120 { color: #ff7a95; text-shadow: 0 0 38px rgba(255, 60, 110, 0.9), 0 0 14px rgba(255, 216, 77, 0.75); }
+.decibel-scale.over-120, .decibel-meter-big.over-120 { border-color: #ff5a7a; box-shadow: 0 0 20px rgba(255, 90, 122, 0.8), inset 0 0 14px rgba(255, 216, 77, 0.45); }
+.decibel-scale.over-120 .decibel-scale-needle, .decibel-meter-big.over-120 .needle { box-shadow: 0 0 18px #ff5a7a, 0 0 6px #fff; background: #fff5f8; }
 .decibel-hero-name { color: var(--muted); font-size: 13px; font-weight: 700; }
 .decibel-live-list { display: flex; flex-direction: column; gap: 7px; min-height: 0; overflow: hidden; }
 .decibel-live-row { display: grid; grid-template-columns: 30px minmax(86px, 26%) minmax(0, 1fr) 78px; align-items: center; gap: 8px; }
@@ -1949,6 +1953,7 @@ input:focus, select:focus, textarea:focus {
 
 /* host stage clicker difficulty tag */
 .clicker-meta-row { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-bottom: 0; flex-shrink: 0; }
+.stroop-meta-row { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
 .clicker-diff-tag, .clicker-cap-tag { display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 99px; font-size: clamp(11px, 1vw, 16px); font-weight: 900; }
 .clicker-diff-tag { background: rgba(255, 214, 10, 0.14); border: 1px solid rgba(255, 214, 10, 0.5); color: #ffeeb0; }
 .clicker-cap-tag { background: rgba(45, 255, 154, 0.12); border: 1px solid rgba(45, 255, 154, 0.45); color: #c9ffe3; font-family: var(--mono); }

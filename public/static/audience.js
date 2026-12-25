@@ -10,6 +10,7 @@
     { id: "red", label: "빨강", hex: "#ef4444" }, { id: "blue", label: "파랑", hex: "#3b82f6" },
     { id: "green", label: "초록", hex: "#22c55e" }, { id: "yellow", label: "노랑", hex: "#eab308" },
     { id: "purple", label: "보라", hex: "#a855f7" }, { id: "orange", label: "주황", hex: "#f97316" },
+    { id: "sky", label: "하늘", hex: "#38bdf8" }, { id: "pink", label: "분홍", hex: "#f472b6" },
   ];
 
   const $ = function (id) { return document.getElementById(id); };
@@ -573,7 +574,14 @@
     }
 
     if (key === "stroop") {
+      const sdiff = (r.stroopDifficulty === "하" || r.stroopDifficulty === "상") ? r.stroopDifficulty : "중";
+      const pen = (Number(r.penaltyMs) || 1000) / 1000;
+      const sdesc = sdiff === "하" ? "4색 · 글자=색 절반 · 6문제" : (sdiff === "상" ? "8색 · 버튼 섞임 · 10문제" : "6색 함정 · 8문제");
       return `${ctrlHead(g, autoTimer(r))}
+        <div class="tap-diff-row">
+          <span class="tap-diff-badge diff-${sdiff}" id="audStroopDifficulty">난이도 ${sdiff} · ${sdesc}</span>
+          <span class="tap-speed">오답당 +${pen}초</span>
+        </div>
         <div class="stroop-progress-line"><span>내 진행 <b id="audStroopProg">0/${r.total}</b></span><span id="audStroopPenalty">오답 0 · 페널티 +0.0초</span></div>
         <div class="stroop-word" id="audStroopWord" style="color:var(--muted);font-size:42px">문제 준비 중…</div>
         <div id="audStroopMsg" class="ctrl-my-rank" style="margin-top:0">잠시만요…</div>
@@ -652,8 +660,8 @@
       return `${ctrlHead(g, autoTimer(r))}
         <div class="decibel-topline"><span class="decibel-peak-num" id="audDbLive">30.0</span><span class="decibel-peak-unit">dB</span></div>
         <div class="decibel-peak-caption">실시간 내 목소리</div>
-        <div class="decibel-meter-big"><div class="needle" id="audDbNeedle" style="left:0%"></div></div>
-        <div class="decibel-meter-labels"><span>30</span><span>50</span><span>70</span><span>90</span><span>110</span><span>120</span></div>
+        <div class="decibel-meter-big" id="audDbMeter"><div class="needle" id="audDbNeedle" style="left:0%"></div></div>
+        <div class="decibel-meter-labels"><span>30</span><span>60</span><span>90</span><span>120</span><span>150</span></div>
         <div class="decibel-peak-caption" style="color:#ffe28a;font-size:13px">🏆 내 최고 기록 <b id="audDbPeak" style="color:var(--yellow);font-family:var(--mono);font-size:20px">0.0</b> dB</div>
         <div class="mic-status" id="micStatusBox"><span class="ms-dot"></span><span id="micStatusText"></span></div>
         ${micGuideHtml()}
@@ -688,7 +696,7 @@
   }
 
   // ------------------------------------------------------------------ results screen
-  function winnerExtraAud(w, key) {
+  function winnerExtraAud(w, key, round) {
     if (key === "clicker" && w.count != null) return w.count + "회";
     if (key === "balloon" && w.pumps != null) return w.pumps + "펌프";
     if (key === "reaction" && w.elapsed != null) return `${Number(w.elapsed).toFixed(2)}초 · 오차 ${Number(w.diff).toFixed(3)}초`;
@@ -697,7 +705,7 @@
     if (key === "snowball" && w.score != null) return w.score + "점";
     if (key === "bowling" && w.total != null) return w.total + "핀";
     if (key === "decibel" && w.peakDb != null) return Number(w.peakDb).toFixed(1) + " dB";
-    if (key === "stroop" && w.progress != null) return w.progress + "/8문제";
+    if (key === "stroop" && w.progress != null) return w.progress + "/" + ((round && round.total) || 8) + "문제";
     return "";
   }
 
@@ -798,13 +806,14 @@
           <span class="wmr-extra">${Number(w.peakDb).toFixed(1)} dB</span>
         </div>`;
       }).join("") || `<div class="empty-note">기록된 데시벨이 없어요.</div>`}</div>`;
+      if (winners.some(function (w) { return Number(w.peakDb) > 120; })) body += `<div class="small muted" style="text-align:center;margin-top:6px">🔥 120 dB 돌파! 상한 없이 계속 올라가요.</div>`;
     } else if ((key === "kart" || key === "balloon") && r.winningTeam && winners.length > 3) {
       const names = winners.map(function (w) { return w.name; });
       body += `<div class="ctrl-hint-box" style="text-align:center;font-size:17px;color:#ffe79a">🏆 ${teamName(r.winningTeam)} 우승!</div>
         <div class="small muted" style="text-align:center;margin-top:7px;line-height:1.6">${escapeHtml(names.join(", "))}</div>`;
     } else if (winners.length) {
       body += `<div class="winners-mobile-list">${winners.map(function (w, i) {
-        const extra = winnerExtraAud(w, key);
+        const extra = winnerExtraAud(w, key, r);
         return `<div class="winner-mobile-row ${i === 0 ? "top" : ""} ${w.clientId === clientId ? "me" : ""}">
           <span class="wmr-rank">${i + 1}</span>
           <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
@@ -896,7 +905,7 @@
       </div>`;
     }
     const rank = row.rank;
-    const extra = row.extra || winnerExtraAud(row, key);
+    const extra = row.extra || winnerExtraAud(row, key, r);
     const isWinner = winners.some(function (w) { return w.clientId === clientId; });
     let kicker;
     if (r.winningTeam) {
@@ -1731,6 +1740,9 @@
     word.style.fontSize = "";
     if (msg) { msg.textContent = "글자 색과 같은 버튼을 누르세요!"; msg.style.color = ""; }
     const colors = ch.colors && ch.colors.length ? ch.colors : STROOP_FALLBACK;
+    const cols = colors.length <= 4 ? 2 : (colors.length <= 6 ? 3 : 4);
+    grid.style.gridTemplateColumns = "repeat(" + cols + ", 1fr)";
+    grid.dataset.cols = String(cols);
     grid.innerHTML = colors.map(function (c) {
       return `<button type="button" class="stroop-color-btn" data-color="${c.id}" style="background:${c.hex}">${escapeHtml(c.label)}</button>`;
     }).join("");
@@ -1776,8 +1788,9 @@
     if (!state || !state.round || state.activeGame !== "stroop") return;
     const my = state.my;
     if (my) {
+      const pen = (Number(state.round.penaltyMs) || 1000) / 1000;
       setText("audStroopProg", `${my.progress}/${state.round.total}`);
-      setText("audStroopPenalty", `오답 ${my.wrong} · 페널티 +${(my.wrong * 1).toFixed(1)}초`);
+      setText("audStroopPenalty", `오답 ${my.wrong} · 페널티 +${(my.wrong * pen).toFixed(1)}초`);
       if (my.finished && !local.stroopChallenge) {
         local.stroopFinished = true;
         const word = document.getElementById("audStroopWord");
@@ -2078,10 +2091,15 @@
     }
     setText("audDbPeak", (Math.max(local.dbPeak || 0, peak)).toFixed(1));
     if (!mic.active) {
-      const live = clamp(local.dbLive, 30, 120);
+      // 미터 눈금 30~150 dB, 120 dB를 넘어도 숫자는 상한 없이 계속 올라간다
+      const live = Math.max(30, Number(local.dbLive) || 30);
       setText("audDbLive", live.toFixed(1));
       const needle = document.getElementById("audDbNeedle");
-      if (needle) needle.style.left = clamp((live - 30) / 90 * 100, 0, 100) + "%";
+      if (needle) needle.style.left = clamp((live - 30) / 120 * 100, 0, 100) + "%";
+      const liveEl = document.getElementById("audDbLive");
+      if (liveEl) liveEl.classList.toggle("over-120", live > 120);
+      const meterEl = document.getElementById("audDbMeter");
+      if (meterEl) meterEl.classList.toggle("over-120", live > 120);
     }
     const items = (r.top || []).map(function (x) {
       return { id: x.clientId, name: x.name || "참가자", peak: Number(x.peak || 0) };
@@ -2206,7 +2224,8 @@
     for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
     const rms = Math.sqrt(sum / buf.length);
     const dbfs = 20 * Math.log10(Math.max(rms, 1e-7));
-    const db = clamp(30 + ((clamp(dbfs, -60, 0) + 60) / 60) * 90, 30, 120);
+    // 🔓 데시벨 상한 없음: -60 dBFS=30, 0 dBFS=135 dB, 그 이상(클리핑)도 계속 상승 (1.75 dB / dBFS)
+    const db = Math.max(30, 30 + (clamp(dbfs, -60, 20) + 60) * 1.75);
     mic.smooth = Math.max(db, mic.smooth * 0.8 + db * 0.2);
     const now = serverNow();
     if (state && state.activeGame === mic.game && state.phase === "playing" && now - mic.lastSend >= 80) {
@@ -2218,10 +2237,14 @@
         setText("audDbLive", val.toFixed(1));
         setText("audDbPeak", (local.dbPeak || 0).toFixed(1));
         const needle = document.getElementById("audDbNeedle");
-        if (needle) needle.style.left = clamp((val - 30) / 90 * 100, 0, 100) + "%";
+        if (needle) needle.style.left = clamp((val - 30) / 120 * 100, 0, 100) + "%";
+        const liveEl = document.getElementById("audDbLive");
+        if (liveEl) liveEl.classList.toggle("over-120", val > 120);
+        const meterEl = document.getElementById("audDbMeter");
+        if (meterEl) meterEl.classList.toggle("over-120", val > 120);
         rt.notify("game:action", { action: { type: "db", value: val } });
       } else if (mic.game === "dog") {
-        const level = clamp(((mic.smooth - 30) / 90) * 100, 0, 100);
+        const level = clamp(((mic.smooth - 30) / 105) * 100, 0, 100);
         local.dogLevel = Math.max(local.dogLevel || 0, level);
         setText("audDogLevel", Math.round(local.dogLevel));
         rt.notify("game:action", { action: { type: "level", value: Math.round(local.dogLevel * 10) / 10 } });
