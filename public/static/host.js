@@ -46,6 +46,12 @@
     if (diff === "상") return { name: "상", chip: "상 · 8색 10문제", label: "상 · 8색 10문제 (22초)", desc: "8색(하늘·분홍 추가) + 매 문제 버튼 위치가 섞여요! 10문제 · 22초 · 오답당 +2초." };
     return { name: "중", chip: "중 · 6색 8문제", label: "중 · 6색 8문제 (25초)", desc: "기본 난이도! 6색 모두 글자와 색이 다른 스트룹 함정 · 8문제 · 25초 · 오답당 +1초." };
   }
+  const SHAKE_DIFFS = ["하", "중", "상"];
+  function shakeDiffInfo(diff) {
+    if (diff === "하") return { name: "하", chip: "하 · 자유 흔들기", label: "하 · 자유 흔들기 (언제든 +1)", desc: "타이머 동안 언제 흔들어도 +1! 처음 하는 분·어린이에게 추천." };
+    if (diff === "상") return { name: "상", chip: "상 · 스피드 타이밍", label: "상 · 스피드 타이밍 (GO +1 · 피버 +2 · 멈춰 −2)", desc: "빠른 박자로 🟢 지금 흔들어! +1 · ⚡ 피버 +2 · 🔴 멈춰!에서 흔들면 −2(0 미만 없음)! 무대 박자를 보고 정확하게!" };
+    return { name: "중", chip: "중 · 타이밍 흔들기", label: "중 · 타이밍 흔들기 (GO +1 · HOLD 0)", desc: "🟢 지금 흔들어!일 때만 +1, 🟡 잠깐 멈춰!일 때는 0! 무대와 폰 화면의 같은 박자를 보고 흔드세요." };
+  }
   let draft = {
     clicker: { duration: 10, clickerDifficulty: "중" },
     stroop: { stroopDifficulty: "중" },
@@ -53,6 +59,8 @@
     chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
     decibel: { duration: 15 },
+    minority: { category: "all", total: 7, duration: 10, deck: [], deckIndex: 0, question: "", a: "", b: "" },
+    shake: { duration: 15, shakeDifficulty: "중" },
   };
   try {
     const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
@@ -64,6 +72,8 @@
   } catch (e) { /* ignore */ }
   if (CLICKER_DIFFS.indexOf(draft.clicker.clickerDifficulty) < 0) draft.clicker.clickerDifficulty = "중";
   if (STROOP_DIFFS.indexOf(draft.stroop.stroopDifficulty) < 0) draft.stroop.stroopDifficulty = "중";
+  if (SHAKE_DIFFS.indexOf(draft.shake.shakeDifficulty) < 0) draft.shake.shakeDifficulty = "중";
+  if (!draft.minority || typeof draft.minority !== "object") draft.minority = { category: "all", total: 7, duration: 10, deck: [], deckIndex: 0, question: "", a: "", b: "" };
   function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) {} }
 
   // AudioContext (created lazily on user gesture)
@@ -461,7 +471,7 @@
     prevPhase = prevPhase === null ? st.phase : prevPhase;
 
     // OX/초성 문제가 다음으로 넘어가면(자동/수동) 로컬 설정 덱 위치도 실행 중인 문제와 맞춥니다.
-    const roundSig = (st.round && !st.round.preview && (st.activeGame === "ox" || st.activeGame === "chosung"))
+    const roundSig = (st.round && !st.round.preview && (st.activeGame === "ox" || st.activeGame === "chosung" || st.activeGame === "minority"))
       ? st.activeGame + ":" + (st.round.startedAt || 0) : "";
     if (roundSig !== lastRoundSig) { lastRoundSig = roundSig; draftEditedSinceRound = false; }
     if (!draftEditedSinceRound && st.round && !st.round.preview) {
@@ -471,6 +481,9 @@
       } else if (st.activeGame === "chosung" && Q.chosungSyncDraftToRound && Q.chosungSyncDraftToRound(draft.chosung, st.round)) {
         saveDraft();
         if (lastConfigKey === "chosung") renderConfigPanel("chosung");
+      } else if (st.activeGame === "minority" && Q.minoritySyncDraftToRound && Q.minoritySyncDraftToRound(draft.minority, st.round)) {
+        saveDraft();
+        if (lastConfigKey === "minority") renderConfigPanel("minority");
       }
     }
 
@@ -627,6 +640,7 @@
     }
     updateOxPointsControls();
     updateChosungPointsControls();
+    updateMinorityPointsControls();
     renderParticipantChips();
     updateProgressNote();
   }
@@ -712,6 +726,46 @@
     }).join("") : `<div class="opb-empty">아직 초성 포인트가 없어요. 빠른 정답 1위 +150P!</div>`;
   }
 
+  // 🤔 소수결 눈치게임 — 설정 패널용 포인트 순위 + 자동 넘김 토글 + 초기화 버튼
+  function minorityPointsBoxHtml() {
+    return `<div class="ox-points-box mn-points-box" id="minorityPointsBox">
+        <div class="opb-head">
+          <span class="opb-title">🏆 소수결 포인트 순위</span>
+          <span class="opb-meta" id="minorityPointsRounds">이번 세트 0문제 진행</span>
+        </div>
+        <div class="opb-rows" id="minorityPointsTopRows"></div>
+        <div class="ox-autonext-row">
+          <button type="button" class="ox-autonext-toggle" id="minorityAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
+          <span class="ox-autonext-sub">선택 공개 후 5초 뒤 다음 문제로 자동 넘김</span>
+        </div>
+        <button type="button" class="btn yellow block opb-reset" id="minorityResetPointsBtn">🔄 소수결 포인트 초기화 (새 세트 시작)</button>
+        <div class="small muted">적은 쪽(소수파)을 고른 사람만 <b>+100P</b> · 정확히 동점이면 <b>전원 +50P</b> · 한쪽에 몰리면 <b>0P</b> — <b>탈락 없이</b> 세트 끝까지 참여!</div>
+      </div>`;
+  }
+
+  function updateMinorityPointsControls() {
+    if (!state) return;
+    const roundsEl = document.getElementById("minorityPointsRounds");
+    if (roundsEl) roundsEl.textContent = `이번 세트 ${Number(state.minorityRoundsPlayed) || 0}문제 진행`;
+    const anBtn = document.getElementById("minorityAutoNextBtn");
+    if (anBtn) {
+      const on = !!state.minorityAutoNext;
+      anBtn.textContent = `⏭️ 자동 다음 문제: ${on ? "ON" : "OFF"}`;
+      anBtn.classList.toggle("on", on);
+    }
+    const rowsEl = document.getElementById("minorityPointsTopRows");
+    if (!rowsEl) return;
+    const ranking = (state.minorityRanking || []).slice(0, 5);
+    const any = ranking.some(function (x) { return Number(x.points || 0) > 0; });
+    rowsEl.innerHTML = any ? ranking.map(function (x, i) {
+      return `<div class="opb-row ${i === 0 ? "top" : ""}">
+        <span class="opb-rank">${i + 1}</span>
+        <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
+      </div>`;
+    }).join("") : `<div class="opb-empty">아직 소수결 포인트가 없어요. 소수파를 고르면 +100P!</div>`;
+  }
+
   function renderGamesActive() {
     els.gamesGrid.querySelectorAll(".game-card").forEach(function (b) {
       const active = state.activeGame === b.dataset.game;
@@ -749,7 +803,7 @@
     else if (phase === "ended") startText = "🔄 한 판 더 시작!";
     const qNext = quizNextInfo(state);
     if (qNext) startText = `▶ 다음 문제 (${qNext.pos}/${qNext.total})`;
-    else if (phase === "ended" && state.round && state.round.setComplete && (state.activeGame === "ox" || state.activeGame === "chosung")) {
+    else if (phase === "ended" && state.round && state.round.setComplete && (state.activeGame === "ox" || state.activeGame === "chosung" || state.activeGame === "minority")) {
       startText = "🔄 새 세트 시작!";
     }
     els.btnStart.textContent = startText;
@@ -774,9 +828,10 @@
         lucky: "🎲 바로 결과 공개", race: "🏁 바로 종료", balloon: "🎈 지금 종료",
         dog: "🐶 지금 종료", kart: "🏎️ 지금 종료", snowball: "❄️ 결과 확정",
         bowling: "🎳 결과 확정", decibel: "📢 지금 종료", stroop: "🎨 결과 확정", clicker: "⚡ 지금 종료",
+        minority: "🤔 선택 공개", shake: "🥤 지금 종료",
       };
       ctrlHtml = `<button type="button" class="btn yellow" data-control="finish">${labels[state.activeGame] || "⏹ 지금 종료"}</button>`;
-    } else if ((state.activeGame === "ox" || state.activeGame === "chosung") && phase === "ended" && state.round && state.round.autoNextAt) {
+    } else if ((state.activeGame === "ox" || state.activeGame === "chosung" || state.activeGame === "minority") && phase === "ended" && state.round && state.round.autoNextAt) {
       ctrlHtml = `<button type="button" class="btn red" data-control="cancel_auto">⏹ 자동 넘김 취소</button>`;
     }
     if (ctrlHtml !== lastRoundControlsHtml) {
@@ -819,6 +874,14 @@
       }
       if (state.activeGame === "lucky") parts.push(`🎱 로또 추첨기 · <b>${state.round && state.round.totalWinners ? state.round.totalWinners : state.config.winnerCount}개</b> 당첨 공 배출.`);
       if (state.activeGame === "lucky") parts.push("당첨 공이 배출되는 순서대로 당첨! '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.");
+      if (state.activeGame === "minority") {
+        parts.push(`A vs B 두 선택 중 <b>적은 쪽(소수파)</b>을 고른 사람만 <b>+100P</b> · 정확히 동점이면 <b>전원 +50P</b> · 한쪽에 몰리면 <b>0P</b> · 타이머가 끝나기 전까지 A/B 자유 변경(선택 현황은 공개 때!) · 정답 공개 후 <b>⏭️ 자동 다음 문제</b> ${state.minorityAutoNext ? "ON" : "OFF"}.`);
+      }
+      if (state.activeGame === "shake") {
+        const sd = (state.phase !== "idle" && state.round && state.round.shakeDifficulty) || draft.shake.shakeDifficulty || "중";
+        const sdur = (state.round && state.round.duration && state.phase !== "idle") ? state.round.duration : draft.shake.duration;
+        parts.push(`현재 설정: <b>${sdur}초</b> · 난이도 <b>${escapeHtml(shakeDiffInfo(sd).label)}</b> — ${escapeHtml(shakeDiffInfo(sd).desc)}`);
+      }
       html = `<b>${g ? g.icon + " " + escapeHtml(g.name) : ""}</b> — ${parts.join(" ")}`;
     }
     if (els.roundInfoNote.dataset.html !== html) {
@@ -932,11 +995,30 @@
     });
   }
 
+  function bindShakeDiffControl(rowId) {
+    const row = document.getElementById(rowId);
+    if (!row) return;
+    row.querySelectorAll(".preset-chip").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const diff = SHAKE_DIFFS.indexOf(b.dataset.diff) >= 0 ? b.dataset.diff : "중";
+        draft.shake.shakeDifficulty = diff;
+        row.querySelectorAll(".preset-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+        const info = shakeDiffInfo(diff);
+        const nowEl = document.getElementById("shakeDiffNow");
+        if (nowEl) nowEl.textContent = info.label;
+        const noteEl = document.getElementById("shakeDiffNote");
+        if (noteEl) noteEl.textContent = info.desc;
+        saveDraft();
+        updateProgressNote();
+      });
+    });
+  }
+
   function renderConfigPanel(key) {
     const el = els.configPanel;
     if (!key) {
       el.innerHTML = `<div class="config-title">🎮 게임을 선택하세요</div>
-        <div class="config-desc">13개 게임 중 하나를 누르면 무대에 미리보기가 뜨고, 아래 <b>🏁 시작 / 출발!</b>로 3초 카운트다운 후 시작합니다. 리모컨 <b>/remote</b>에서도 똑같이 조작할 수 있어요.</div>
+        <div class="config-desc">15개 게임 중 하나를 누르면 무대에 미리보기가 뜨고, 아래 <b>🏁 시작 / 출발!</b>로 3초 카운트다운 후 시작합니다. 리모컨 <b>/remote</b>에서도 똑같이 조작할 수 있어요.</div>
         <div class="config-note">모든 게임은 시작 시 <b>3 → 2 → 1 → START!</b> 동기화 카운트다운이 표시되며, 그동안 참가자 입력은 잠깁니다.</div>`;
       return;
     }
@@ -980,6 +1062,25 @@
     } else if (key === "decibel") {
       html += durationControlHtml("decibelDur", [10, 15, 20], draft.decibel.duration, 5, 60, "데시벨 배틀 시간");
       html += `<div class="config-note">📢 참가자마다 <b>최고 데시벨(Peak dB)</b>을 기록해 <b>Top 5</b> 시상! <b>120 dB 상한 없음</b> — 큰 소리로 외치면 계속 올라가요! 마이크 권한이 없으면 버튼 연타 폴백으로 참여합니다.</div>`;
+    } else if (key === "minority") {
+      if (draft.minority.category !== "__custom__" && !Q.minorityDeckValid(draft.minority)) {
+        Q.minorityDrawAndApply(draft.minority, draft.minority.category || "all", draft.minority.total || 7);
+        saveDraft();
+      }
+      html += Q.minorityConfigHtml("mn", draft.minority);
+      html += minorityPointsBoxHtml();
+    } else if (key === "shake") {
+      const sdiff = shakeDiffInfo(draft.shake.shakeDifficulty || "중");
+      html += `<label class="field-label">🥤 폰 흔들기 난이도 <b id="shakeDiffNow" style="color:var(--yellow)">${escapeHtml(sdiff.label)}</b></label>
+        <div class="preset-row" id="shakeDiffRow">
+          ${SHAKE_DIFFS.map(function (d) {
+            const info = shakeDiffInfo(d);
+            return `<button type="button" class="preset-chip ${sdiff.name === d ? "active" : ""}" data-diff="${d}">${escapeHtml(info.chip)}</button>`;
+          }).join("")}
+        </div>
+        <div class="small muted" id="shakeDiffNote" style="margin-bottom:8px">${escapeHtml(sdiff.desc)}</div>`;
+      html += durationControlHtml("shakeDur", [10, 15, 30], draft.shake.duration, 5, 180, "폰 흔들기 시간");
+      html += `<div class="config-note">🥤 <b>난이도 하</b>: 언제든 +1 · <b>중</b>: 🟢 지금 흔들어!(GO)일 때만 +1, 🟡 잠깐 멈춰!(HOLD)는 0 · <b>상</b>: 🟢 GO +1 · ⚡ 피버 +2 · 🔴 멈춰!에서 흔들면 −2(0 밑으로 없음)! 무대와 폰 화면이 <b>같은 서버 박자</b>로 표시돼요. 센서 권한은 게임 선택 시 무대·폰 화면에 안내가 뜹니다!</div>`;
     } else {
       const notes = {
         lucky: "<b>로또 추첨기</b>가 당첨 공을 하나씩 배출! <b>당첨 인원</b>만큼 뽑히며, '이미 뽑힌 사람 제외'가 켜져 있으면 이전 당첨자는 후보에서 빠집니다.",
@@ -1002,6 +1103,29 @@
     if (key === "stroop") bindStroopDiffControl("stroopDiffRow");
     if (key === "balloon") bindDurationControl("balloonDur", draft.balloon, 5, 180);
     if (key === "decibel") bindDurationControl("decibelDur", draft.decibel, 5, 60);
+    if (key === "minority") {
+      Q.bindMinorityConfig("mn", draft.minority, {
+        onEdit: function () { draftEditedSinceRound = true; saveDraft(); renderProgressControls(); },
+        onRerender: function () { draftEditedSinceRound = true; saveDraft(); renderConfigPanel("minority"); },
+      });
+      const mnResetPts = document.getElementById("minorityResetPointsBtn");
+      if (mnResetPts) mnResetPts.addEventListener("click", function () {
+        rt.rpc("minority:reset_points").then(function (res) {
+          toast(res.message || (res.ok ? "소수결 포인트를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      const mnAutoBtn = document.getElementById("minorityAutoNextBtn");
+      if (mnAutoBtn) mnAutoBtn.addEventListener("click", function () {
+        rt.rpc("minority:set_auto_next", { enabled: !(state && state.minorityAutoNext) }).then(function (res) {
+          toast(res.message || (res.ok ? "자동 다음 문제 설정을 바꿨어요." : "변경 실패"), res.ok ? "ok" : "err", 1600);
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      updateMinorityPointsControls();
+    }
+    if (key === "shake") {
+      bindShakeDiffControl("shakeDiffRow");
+      bindDurationControl("shakeDur", draft.shake, 5, 180);
+    }
     if (key === "ox") {
       Q.bindOxConfig("ox", draft.ox, {
         onEdit: function () { draftEditedSinceRound = true; saveDraft(); renderProgressControls(); },
@@ -1048,7 +1172,7 @@
     if (!st || !st.round || st.round.preview) return null;
     if (draftEditedSinceRound) return null;   // 설정 패널에서 문제를 직접 고쳤으면 그 문제를 시작하도록 양보
     const key = st.activeGame;
-    if (key !== "ox" && key !== "chosung") return null;
+    if (key !== "ox" && key !== "chosung" && key !== "minority") return null;
     if (st.phase !== "ended" || st.round.key !== key || !st.round.deckTotal || !st.round.hasNext) return null;
     return { key: key, pos: Number(st.round.nextPos) || (Number(st.round.deckPos) + 1), total: Number(st.round.deckTotal) };
   }
@@ -1069,7 +1193,7 @@
     st = st || state;
     if (!st || !st.activeGame || !st.round || st.round.preview) return null;
     const key = st.activeGame;
-    if (key !== "ox" && key !== "chosung") return null;
+    if (key !== "ox" && key !== "chosung" && key !== "minority") return null;
     if (st.round.key !== key) return null;
     if (st.phase !== "playing" && st.phase !== "ended") return null;
     const r = st.round;
@@ -1090,6 +1214,11 @@
     if (key === "ox") {
       const fresh = Q.oxFreshSetCfg ? Q.oxFreshSetCfg(draft.ox, state && state.round) : null;
       if (fresh) { saveDraft(); if (lastConfigKey === "ox") renderConfigPanel("ox"); }
+      return fresh;
+    }
+    if (key === "minority") {
+      const fresh = Q.minorityFreshSetCfg ? Q.minorityFreshSetCfg(draft.minority, state && state.round) : null;
+      if (fresh) { saveDraft(); if (lastConfigKey === "minority") renderConfigPanel("minority"); }
       return fresh;
     }
     const fresh = Q.chosungFreshSetCfg ? Q.chosungFreshSetCfg(draft.chosung, state && state.round) : null;
@@ -1132,6 +1261,11 @@
     else if (key === "stroop") cfg = { stroopDifficulty: draft.stroop.stroopDifficulty || "중" };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
+    else if (key === "shake") cfg = { duration: draft.shake.duration, shakeDifficulty: draft.shake.shakeDifficulty || "중" };
+    else if (key === "minority") {
+      const fresh = setDone ? freshQuizSetConfig("minority") : null;
+      cfg = fresh || Q.minorityRoundMeta(draft.minority);
+    }
     else if (key === "ox") {
       // 🏁 세트 완료 후 "새 세트 시작": 한 문제만 다시 틀지 않고 새 10문제 덱을 뽑아 1/10부터 시작!
       const fresh = setDone ? freshQuizSetConfig("ox") : null;
@@ -1194,6 +1328,8 @@
     if (key === "decibel" && w.peakDb != null) return Number(w.peakDb).toFixed(1) + " dB";
     if (key === "stroop" && w.progress != null) return w.progress + "/" + ((round && round.total) || 8) + "문제";
     if (key === "ox" && w.choice) return "정답 " + w.choice;
+    if (key === "minority" && w.choice) return w.choice + " 선택 · +" + Number(w.gain || 0) + "P";
+    if (key === "shake" && w.score != null) return w.score + "점 · 흔들기 " + (w.shakes || 0) + "회";
     return "";
   }
 
@@ -1201,6 +1337,7 @@
     if (!round || !round.winners || !round.winners.length) return "";
     if (round.key === "decibel" || round.key === "lucky") return ""; // rendered inside the main stage body
     if (round.key === "ox" || round.key === "chosung") return ""; // 1~5등은 무대 안 포인트 순위 보드(#gsOxRankBoard/#gsChosungRankBoard)가 표시
+    if (round.key === "minority") return ""; // 1~5등은 무대 안 소수결 포인트 보드(#gsMinorityRankBoard)가 표시
     if ((round.key === "kart" || round.key === "balloon") && round.winningTeam && round.winners.length > 3) {
       const names = round.winners.map(function (w) { return w.name; });
       return `<div class="winners-strip">
@@ -1222,7 +1359,7 @@
   function stageShell(st, round, timerHtml, bodyHtml) {
     const g = GAME_MAP[round.key] || { icon: "🎮", name: "게임", tag: "" };
     const ended = st.phase === "ended";
-    const finalQuiz = (round.key === "ox" || round.key === "chosung") && !!round.setComplete;
+    const finalQuiz = (round.key === "ox" || round.key === "chosung" || round.key === "minority") && !!round.setComplete;
     const footer = `<div class="gs-foot ${finalQuiz ? "gs-final-foot" : ""}">${ended ? winnerStripHtml(round, st) : ""}${round.summary ? `<div class="gs-summary">${escapeHtml(round.summary)}</div>` : ""}</div>`;
     return `<div class="game-stage ${ended ? "gs-ended" : ""}" data-game="${round.key}">
       <div class="gs-top">
@@ -1270,6 +1407,59 @@
     </div>`;
   }
 
+  // 🖥 /host 시작 전 큰 안내판 — 데시벨 마이크 허용 / 폰 흔들기 센서 허용
+  function renderIdleGuide(st, key) {
+    const join = joinUrl();
+    if (key === "decibel") {
+      return `<div class="stage-idle-guide decibel-idle-guide" id="hostDecibelIdleGuide">
+        <div class="sig-kicker">🎤 시작 전 준비 · 데시벨 배틀</div>
+        <h1 class="sig-title">🎤 시작 전 마이크 허용 방법</h1>
+        <div class="sig-steps">
+          <div class="sig-step"><span class="sig-num">1</span><div><b>카톡으로 열었다면</b> 오른쪽 아래 <b class="sig-em">⋮ → 다른 브라우저로 열기</b> <span class="sig-sub">(Safari · Chrome)</span></div></div>
+          <div class="sig-step"><span class="sig-num">2</span><div>폰 화면의 <b class="sig-em">[🎤 마이크 허용하기]</b> 버튼을 누르세요!</div></div>
+          <div class="sig-step"><span class="sig-num">3</span><div>팝업이 뜨면 <b class="sig-ok">허용</b>을 누르면 준비 끝! <span class="sig-sub">📱 아이폰 Safari · 🤖 안드로이드 Chrome 공통</span></div></div>
+        </div>
+        <div class="sig-tip">안 되면 폰 화면의 <b>📢 버튼으로 소리치기</b>로 똑같이 참여! · 🔒 소리 크기(dB)만 측정하고 녹음·저장하지 않아요</div>
+        <div class="sig-join"><span>📱 QR 입장</span><img src="${qrUrl(join)}" alt="참가 QR"><b>${st.connectedCount}명 접속 중</b></div>
+      </div>`;
+    }
+    return `<div class="stage-idle-guide shake-idle-guide" id="hostShakeIdleGuide">
+        <div class="sig-kicker">🥤 시작 전 준비 · 폰 흔들기 배틀</div>
+        <h1 class="sig-title">📱 시작 전 흔들기 센서 켜기</h1>
+        <div class="sig-steps">
+          <div class="sig-step"><span class="sig-num">1</span><div>폰 화면의 <b class="sig-em">[📱 흔들기 센서 허용하기]</b> 버튼을 누르세요!</div></div>
+          <div class="sig-step"><span class="sig-num">2</span><div><b>아이폰(Safari)</b>: 팝업에서 <b class="sig-ok">동작 및 방향 접근 허용</b> 선택 <span class="sig-sub">(안 뜨면 설정 → Safari → 동작 및 방향 접근)</span></div></div>
+          <div class="sig-step"><span class="sig-num">3</span><div><b>카톡</b>은 오른쪽 아래 <b class="sig-em">⋮ → 다른 브라우저로 열기</b> · <b>안드로이드 Chrome</b>은 보통 자동 허용!</div></div>
+        </div>
+        <div class="sig-tip">센서가 안 되거나 PC라면 폰 화면의 <b>[🥤 흔들기!]</b> 버튼으로 똑같이 참여! · 🔒 움직임 세기만 잠깐 계산하고 저장하지 않아요</div>
+        <div class="sig-join"><span>📱 QR 입장</span><img src="${qrUrl(join)}" alt="참가 QR"><b>${st.connectedCount}명 접속 중</b></div>
+      </div>`;
+  }
+
+  // 흔들기 타이밍 큐 — 서버 startedAt 기준 결정적 스케줄을 로컬 시각으로 계산
+  function shakeCueNow(r, now) {
+    const pattern = (r && r.pattern) || [];
+    const total = Number(r && r.patternTotalMs) || pattern.reduce(function (a, p) { return a + (Number(p.ms) || 0); }, 0);
+    if (!pattern.length || total <= 0) return null;
+    const start = Number(r.startedAt) || 0;
+    const ends = Number(r.endsAt) || 0;
+    if (now < start || now >= ends) return null;
+    const el = now - start;
+    const cyc = Math.floor(el / total) * total;
+    const off = el % total;
+    let acc = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const p = pattern[i];
+      const ms = Number(p.ms) || 0;
+      if (off < acc + ms) {
+        const s = start + cyc + acc;
+        return { k: p.k, s: s, e: s + ms };
+      }
+      acc += ms;
+    }
+    return null;
+  }
+
   function renderHostStage() {
     if (!state) return;
     if (lottoRaf) { cancelAnimationFrame(lottoRaf); lottoRaf = 0; lottoCanvasState = null; }
@@ -1279,7 +1469,8 @@
       return;
     }
     if (state.phase === "idle" || !state.round || state.round.preview) {
-      setStageHtml(renderPreview(state));
+      if (state.activeGame === "decibel" || state.activeGame === "shake") setStageHtml(renderIdleGuide(state, state.activeGame));
+      else setStageHtml(renderPreview(state));
       return;
     }
     const st = state;
@@ -1814,9 +2005,143 @@
             <div class="decibel-scale ${dbHot ? "over-120" : ""}"><div class="decibel-scale-needle" style="left:${needlePct}%"></div></div>
             <div class="decibel-scale-ticks"><span>30</span><span>60</span><span>90</span><span>120</span><span>150</span></div>
             <div class="decibel-hero-name">📢 가장 큰 소리로 Peak dB를 남기세요! <b style="color:var(--yellow)">Top 5 시상</b></div>
-            <div class="decibel-mic-tip">🎤 마이크 <b>'허용'</b> 눌러주세요 · 카톡은 <b>'다른 브라우저로 열기'</b></div>
+            <div class="decibel-mic-tip">🎤 마이크 <b>'허용'</b> 눌러주세요 · 카톡은 <b>'다른 브라우저로 열기'</b> · 안 되면 📢 버튼</div>
           </div>
           ${rightPanel}
+        </div>`;
+    }
+
+    else if (key === "minority") {
+      timerHtml = defaultTimer();
+      const revealed = !!r.revealed;
+      const counts = r.counts || { A: 0, B: 0 };
+      const sideWin = r.minoritySide;
+      const isFinal = !!r.setComplete;
+      const ranking = (st.minorityRanking || []).slice(0, 5);
+      const granted = r.pointsAwarded || {};
+      const anyPts = (st.minorityRanking || []).some(function (x) { return Number(x.points || 0) > 0; });
+      const setMeta = r.deckTotal ? `세트 ${r.deckPos || 0}/${r.deckTotal} 문제 · 누적 ${Number(st.minorityRoundsPlayed) || 0}문제` : `누적 ${Number(st.minorityRoundsPlayed) || 0}문제`;
+      const medal = function (i) { return i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : String(i + 1))); };
+      const mnMeta = (r.category || r.deckPos) ? `<div class="ox-meta">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 5} 문제</span>` : ""}</div>` : "";
+      if (isFinal) {
+        const finalRows = ranking.length ? ranking.map(function (x, i) {
+          return `<div class="orr-row final-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
+            <span class="orr-rank">${medal(i)}</span>
+            <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+            <span class="orr-correct">소수 승리 <b>${Number(x.correct || 0)}</b>번</span>
+            <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
+          </div>`;
+        }).join("") : `<div class="orr-empty">이번 세트에 참가한 사람이 없어요.</div>`;
+        bodyHtml = `<div class="gs-center gs-ox-center gs-final-mode">
+            ${mnMeta}
+            <div class="gs-final-kicker">🏁 ${r.deckTotal || 5}문제 세트 완료</div>
+            <div class="gs-final-title">🏆 소수결 눈치게임 최종 1~5등</div>
+            <div class="ox-rank-board final-rank-board" id="gsMinorityRankBoard">
+              <div class="orb-head"><span>🏆 소수결 최종 1~5등 <small>소수결 포인트 순위</small></span><span class="orb-meta">${setMeta}</span></div>
+              <div class="orb-rows">${finalRows}</div>
+              <div class="orb-foot">${ranking.length < 5 ? `참가자 ${ranking.length}명 기준 최종 순위` : `참가자 ${ranking.length}명 최종 순위`}${revealed && r.minoritySide ? ` · 마지막 문제 소수파 ${r.minoritySide}` : ""}</div>
+            </div>
+            <div class="gs-setdone-banner">🏁 ${r.deckTotal || 5}문제 세트 완료! 새 세트는 <b>🔄 새 세트 시작</b>으로 다시 시작!</div>
+          </div>`;
+      } else {
+        const rankRows = (anyPts || revealed)
+          ? ranking.map(function (x, i) {
+              const gain = revealed ? Number(granted[x.clientId] || 0) : 0;
+              return `<div class="orr-row ${i === 0 ? "top" : ""} ${x.demo ? "demo" : ""}">
+                <span class="orr-rank">${medal(i)}</span>
+                <span class="orr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+                ${revealed ? `<span class="orr-gain ${gain > 0 ? "plus" : "zero"}">${gain > 0 ? "+" + gain + "P" : "+0P"}</span>` : ""}
+                <b class="orr-total">${Number(x.points || 0)}<small>P</small></b>
+              </div>`;
+            }).join("")
+          : `<div class="orr-empty">아직 소수결 포인트 기록이 없어요 · 소수파를 고르면 +100P!</div>`;
+        let verdict = "";
+        if (revealed) {
+          if (r.tie) verdict = `<div class="mn-verdict tie">🤝 동점! A ${counts.A || 0} : B ${counts.B || 0} — 양쪽 모두 소수! <b>전원 +50P</b></div>`;
+          else if (r.unanimous) verdict = `<div class="mn-verdict same">😅 전원 같은 선택! A ${counts.A || 0} : B ${counts.B || 0} — 아무도 소수가 아니에요! <b>0P</b></div>`;
+          else verdict = `<div class="mn-verdict win">🏆 소수파 ${sideWin} 승리! ${counts[sideWin] || 0}명 <b>+100P</b> · 다수 0P</div>`;
+        } else {
+          verdict = `<div class="mn-verdict wait">선택 완료 <b>${r.answeredCount || 0}</b>명 · 아직 비밀! 공개 순간 소수파가 승리 🤫</div>`;
+        }
+        const sides = ["A", "B"].map(function (ch) {
+          const isWin = revealed && !r.tie && !r.unanimous && sideWin === ch;
+          const isTie = revealed && !!r.tie;
+          const isSame = revealed && !!r.unanimous;
+          const cnt = revealed ? (counts[ch] || 0) : null;
+          const tag = isWin ? "🏆 소수파 +100P" : (isTie ? "🤝 +50P" : (isSame ? "😅 0P" : "다수 0P"));
+          return `<div class="mn-side ${ch === "A" ? "a" : "b"}${isWin ? " win" : ""}${isTie ? " tie" : ""}${isSame ? " same" : ""}">
+            <div class="mn-key">${ch}</div>
+            <div class="mn-label">${escapeHtml(ch === "A" ? r.a : r.b)}</div>
+            <div class="mn-cnt">${cnt == null ? "🤫 비밀" : cnt + "명"}</div>
+            ${revealed ? `<div class="mn-tag">${tag}</div>` : ""}
+          </div>`;
+        }).join("");
+        bodyHtml = `<div class="gs-center mn-center">
+            ${mnMeta}
+            <p class="ox-question mn-question">${escapeHtml(r.question)}</p>
+            <div class="mn-grid">${sides}</div>
+            ${verdict}
+            ${revealed && r.autoNextAt ? `<div class="gs-autonext-banner" data-at="${r.autoNextAt}">⏭️ 자동 다음 문제 <b id="gsMinorityAutoNext">${Math.max(0, (r.autoNextAt - now) / 1000).toFixed(1)}</b>초 후 시작!</div>` : ""}
+            ${revealed && !r.autoNextAt && r.hasNext ? `<div class="gs-manualnext-banner">⏭️ 다음 문제 대기 중 · 아래 <b>▶ 다음 문제 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 5})</b> 버튼을 누르세요!</div>` : ""}
+            <div class="ox-rank-board mn-rank-board" id="gsMinorityRankBoard">
+              <div class="orb-head"><span>🏆 소수결 포인트 순위 <small>TOP 5</small></span><span class="orb-meta">${setMeta}</span></div>
+              <div class="orb-rows">${rankRows}</div>
+            </div>
+          </div>`;
+      }
+    }
+
+    else if (key === "shake") {
+      timerHtml = defaultTimer();
+      const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
+      const info = shakeDiffInfo(diff);
+      const scores = r.scores || {}, shakes = r.shakes || {}, bad = r.bad || {};
+      const entries = Object.keys(scores).map(function (cid) {
+        const p = (st.players || []).find(function (x) { return x.id === cid; });
+        return { id: cid, name: p ? p.name : "참가자", score: Number(scores[cid]) || 0, shakes: Number(shakes[cid]) || 0, bad: Number(bad[cid]) || 0 };
+      }).sort(function (a, b) { return (b.score - a.score) || (b.shakes - a.shakes); });
+      const top = entries[0] || { score: 0, shakes: 0, bad: 0, name: "—" };
+      const maxScore = Math.max(1, top.score || 0);
+      const ended = st.phase === "ended";
+      // 렌더 시점의 실제 큐로 그려 점수 브로드캐스트로 무대가 다시 그려져도 큐가 깜박이지 않게 한다.
+      const cueNow = ended || st.phase === "countdown" ? null : shakeCueNow(r, now);
+      const cueLabels = {
+        go: ["🟢 지금 흔들어!", "흔들면 +1!"],
+        hold: ["🟡 잠깐 멈춰!", "지금은 0점 — 잠시 쉬어요"],
+        fever: ["⚡ 피버 타임! 2배!", "흔들면 +2!!"],
+        freeze: ["🔴 멈춰! (FREEZE)", "흔들면 −2! 꼭 멈추세요!"],
+      };
+      let heroCue = "idle", heroLabel = "박자 준비…", heroSub = "무대와 폰 화면의 같은 박자에 맞춰!", heroFill = 0;
+      if (ended) { heroLabel = "🏁 종료"; heroSub = "수고하셨습니다!"; }
+      else if (st.phase === "countdown") { heroLabel = diff === "하" ? "🥤 자유롭게 흔드세요!" : "곧 시작! 박자를 맞춰요!"; heroSub = "3 → 2 → 1 → START!"; }
+      else if (diff === "하") {
+        heroCue = "free"; heroLabel = "🥤 자유롭게 흔드세요!"; heroSub = "언제 흔들어도 +1!";
+        const span = Math.max(1, r.endsAt - r.startedAt);
+        heroFill = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100));
+      } else if (cueNow) {
+        heroCue = cueNow.k;
+        const lb = cueLabels[cueNow.k] || ["…", ""];
+        heroLabel = lb[0]; heroSub = lb[1];
+        const span = Math.max(1, cueNow.e - cueNow.s);
+        heroFill = Math.max(0, Math.min(100, ((now - cueNow.s) / span) * 100));
+      }
+      bodyHtml = `<div class="clicker-meta-row"><span class="clicker-diff-tag">🎯 난이도 ${escapeHtml(info.label)}</span><span class="clicker-cap-tag">🥤 흔들기 ${r.duration}초 · 1~5등</span></div>
+        <div class="shake-hero" id="gsShakeHero" data-diff="${diff}" data-cue="${heroCue}">
+          <div class="shake-cue-badge" id="gsShakeCue">${heroLabel}</div>
+          <div class="shake-cue-sub" id="gsShakeCueSub">${heroSub}</div>
+          <div class="shake-beat-bar"><div class="shake-beat-fill" id="gsShakeBeatFill" style="width:${heroFill.toFixed(1)}%"></div></div>
+        </div>
+        <div class="shake-board">
+          <div class="shake-board-head"><span>🏆 실시간 점수 TOP ${Math.min(8, entries.length)}</span><span class="orb-meta">최고 <b>${top.score || 0}</b>점 · ${escapeHtml(top.name || "")}</span></div>
+          <div class="shake-rows">${entries.slice(0, 8).map(function (x, i) {
+            return `<div class="shake-row ${i === 0 ? "top" : ""}">
+              <span class="srk">${i + 1}</span>
+              <span class="srn">${escapeHtml(x.name)}</span>
+              <div class="srt"><div class="srf" style="width:${Math.max(3, Math.round((x.score || 0) / maxScore * 100))}%"></div></div>
+              <span class="srv">${x.score || 0}<small>점</small></span>
+              <span class="srs">🥤${x.shakes || 0}${x.bad ? ` · 🔴${x.bad}` : ""}</span>
+            </div>`;
+          }).join("") || `<div class="empty-note">아직 흔들기 기록이 없어요!</div>`}</div>
         </div>`;
     }
 
@@ -2181,14 +2506,50 @@
       }
     }
 
-    // Auto-next countdown (OX / 초성)
-    ["gsOxAutoNext", "gsChosungAutoNext"].forEach(function (id) {
+    // Auto-next countdown (OX / 초성 / 소수결)
+    ["gsOxAutoNext", "gsChosungAutoNext", "gsMinorityAutoNext"].forEach(function (id) {
       const el = document.getElementById(id);
       if (!el) return;
       const box = el.closest(".gs-autonext-banner");
       const at = box ? Number(box.dataset.at || 0) : 0;
       if (at) el.textContent = Math.max(0, (at - serverNow()) / 1000).toFixed(1);
     });
+
+    // 🥤 폰 흔들기 타이밍 큐 (GO/HOLD/FEVER/FREEZE) + 박자 바 — 무대와 폰 화면 동기화
+    if (state.activeGame === "shake" && state.phase === "playing" && state.round && !state.round.preview) {
+      const r = state.round;
+      const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
+      const cueEl = document.getElementById("gsShakeCue");
+      const subEl = document.getElementById("gsShakeCueSub");
+      const fillEl = document.getElementById("gsShakeBeatFill");
+      const hero = document.getElementById("gsShakeHero");
+      if (cueEl && fillEl && hero) {
+        const now = serverNow();
+        if (diff === "하") {
+          if (cueEl.textContent !== "🥤 자유롭게 흔드세요!") cueEl.textContent = "🥤 자유롭게 흔드세요!";
+          if (subEl && subEl.textContent !== "언제 흔들어도 +1!") subEl.textContent = "언제 흔들어도 +1!";
+          hero.dataset.cue = "free";
+          const span = Math.max(1, r.endsAt - r.startedAt);
+          fillEl.style.width = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100)) + "%";
+        } else {
+          const cue = shakeCueNow(r, now);
+          if (cue) {
+            const labels = {
+              go: ["🟢 지금 흔들어!", "흔들면 +1!"],
+              hold: ["🟡 잠깐 멈춰!", "지금은 0점 — 잠시 쉬어요"],
+              fever: ["⚡ 피버 타임! 2배!", "흔들면 +2!!"],
+              freeze: ["🔴 멈춰! (FREEZE)", "흔들면 −2! 꼭 멈추세요!"],
+            };
+            const lb = labels[cue.k] || ["…", ""];
+            if (cueEl.textContent !== lb[0]) cueEl.textContent = lb[0];
+            if (subEl && subEl.textContent !== lb[1]) subEl.textContent = lb[1];
+            hero.dataset.cue = cue.k;
+            const span = Math.max(1, cue.e - cue.s);
+            fillEl.style.width = Math.max(0, Math.min(100, ((now - cue.s) / span) * 100)) + "%";
+          }
+        }
+      }
+    }
 
     // Snowball live moving target
     if (state.activeGame === "snowball" && state.round && !state.round.preview && state.phase === "playing") {

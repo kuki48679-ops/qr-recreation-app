@@ -362,9 +362,9 @@
         return { mood: "suspense", sig: "susp|" + ss, stage: st.now < hideAt ? "visible" : "hidden" };
       }
       if (key === "lucky") return { mood: "lucky", sig: "lucky|" + ss };
-      if (key === "ox" || key === "chosung" || key === "stroop") return { mood: "quiz", sig: "quiz|" + key + "|" + ss };
+      if (key === "ox" || key === "chosung" || key === "stroop" || key === "minority") return { mood: "quiz", sig: "quiz|" + key + "|" + ss };
       if (key === "bowling") return { mood: "bowling", sig: "bowl|" + ss };
-      // clicker, race, kart, snowball, balloon
+      // clicker, race, kart, snowball, balloon, shake
       return { mood: "sprint", sig: "sprint|" + key + "|" + ss };
     }
     if (phase === "ended") return { mood: "ended", sig: "ended|" + st.game + "|" + startSig(st) };

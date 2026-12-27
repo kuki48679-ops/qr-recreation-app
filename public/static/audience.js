@@ -51,6 +51,9 @@
     local.micGuideOpen = false;
     local.kartCooldownUntil = 0;
     local.lottoCelebrateSig = ""; local.lottoWinnersSig = "";
+    local.mnChoice = null; local.mnPending = false;
+    local.shakeScore = 0; local.shakeShakes = 0; local.shakeLastSend = 0;
+    local.shakeGuideOpen = false; local.shakeMotionCount = 0;
   }
   resetRoundLocal();
   local.leaveSent = false;
@@ -72,6 +75,30 @@
   }
 
   const mic = { active: false, status: "off", error: "", stream: null, ctx: null, analyser: null, buf: null, raf: 0, game: null, lastSend: 0, smooth: 30 };
+  // 📱 폰 흔들기 동작 센서 (DeviceMotion) 상태
+  const shakeSensor = { status: "off", error: "", listening: false, lastMag: null, lastShakeAt: 0, events: 0 };
+  function shakeCueNow(r, now) {
+    const pattern = (r && r.pattern) || [];
+    const total = Number(r && r.patternTotalMs) || pattern.reduce(function (a, p) { return a + (Number(p.ms) || 0); }, 0);
+    if (!pattern.length || total <= 0) return null;
+    const start = Number(r.startedAt) || 0;
+    const ends = Number(r.endsAt) || 0;
+    if (now < start || now >= ends) return null;
+    const el = now - start;
+    const cyc = Math.floor(el / total) * total;
+    const off = el % total;
+    let acc = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const p = pattern[i];
+      const ms = Number(p.ms) || 0;
+      if (off < acc + ms) {
+        const s = start + cyc + acc;
+        return { k: p.k, s: s, e: s + ms };
+      }
+      acc += ms;
+    }
+    return null;
+  }
 
   // DOM refs
   const els = {
@@ -301,12 +328,22 @@
     const ctxKey = [st.activeGame || "lobby", st.phase, started || 0].join("|");
     if (ctxKey !== currentCtxKey) {
       currentCtxKey = ctxKey;
-      const micGamePlaying = (st.activeGame === "dog" || st.activeGame === "decibel") && st.phase === "playing";
-      if (!micGamePlaying) stopMic();
+      // 🎤 사전 허용한 마이크는 같은 게임의 idle·countdown·playing 동안 유지 (ended 또는 다른 게임으로 바뀌면 종료)
+      const micGameActive = (st.activeGame === "dog" || st.activeGame === "decibel") && st.phase !== "ended";
+      if (!(micGameActive && mic.active && mic.game === st.activeGame)) stopMic();
       renderController();
+      if (st.activeGame === "decibel") updateMicUi();
+      if (st.activeGame === "shake") updateShakeUi();
+    }
+    if (st.activeGame === "minority" && st.phase === "playing" && st.round && !st.round.preview) {
+      const roundKey = st.round.startedAt || 0;
+      if (local.mnRoundKey !== roundKey) { local.mnRoundKey = roundKey; local.mnChoice = null; local.mnPending = false; }
+      const sc = st.my && st.my.choice;
+      if (sc && (local.mnChoice == null || local.mnChoice === sc)) local.mnChoice = sc;
     }
     updateControllerDynamic();
     syncMicGuide();
+    syncShakeGuide();
     updateAudCountdown();
   }
 
@@ -368,7 +405,7 @@
           <div class="aud-cd-num">${num}</div>
           <div class="aud-cd-game">${g.icon} ${escapeHtml(g.name)}</div>
           <div class="aud-cd-sub">잠깐만 기다려 주세요! 곧 시작합니다</div>
-          ${state.activeGame === "decibel" ? `<div class="aud-cd-mictip">🎤 마이크 <b>'허용'</b>을 미리 눌러두세요!</div>` : ""}`;
+          ${state.activeGame === "decibel" ? `<div class="aud-cd-mictip">🎤 마이크 <b>'허용'</b>을 미리 눌러두세요!</div>` : state.activeGame === "shake" ? `<div class="aud-cd-mictip">📱 흔들기 센서를 미리 허용해 두세요!</div>` : ""}`;
       }
       ov.classList.remove("hidden");
       return;
@@ -394,10 +431,14 @@
     return `<div class="ctrl-head"><h2><span>${g.icon}</span>${escapeHtml(g.name)}</h2>${timerHtml || ""}</div>`;
   }
 
-  // 🎤 데시벨 게임 — 비기술 관객도 바로 따라 하는 마이크 허용 안내
-  function micGuideHtml() {
-    return `<div class="mic-guide" id="audMicGuide" role="note" aria-label="마이크 허용 방법">
-      <div class="mg-title">🎤 마이크 허용 방법</div>
+  // 🎤 데시벨 게임 — 비기술 관객도 바로 따라 하는 마이크 허용 안내 (hero: 시작 전 큰 안내 카드)
+  function micGuideHtml(opts) {
+    opts = opts || {};
+    const hero = !!opts.hero;
+    return `<div class="mic-guide${hero ? " mic-guide-hero" : ""}" id="audMicGuide" role="note" aria-label="마이크 허용 방법">
+      <div class="mg-title">${hero ? "🎤 시작 전 마이크 허용 방법" : "🎤 마이크 허용 방법"}</div>
+      ${hero ? `<div class="mic-status mg-status" id="micStatusBox"><span class="ms-dot"></span><span id="micStatusText"></span></div>
+      <button type="button" class="big-action pink mic-allow-big" id="btnMicAllowIdle">🎤 마이크 허용하기</button>` : ""}
       <div class="mg-step"><span class="mg-num">1</span><span><b>권한 요청</b> 창이 뜨면 <b class="mg-yes">허용</b>을 눌러주세요!</span></div>
       <div class="mg-step"><span class="mg-num">2</span><span>팝업이 안 뜨거나 이미 막혔다면:</span></div>
       <div class="mg-os"><b>📱 아이폰(Safari)</b> 주소창 왼쪽 <b>AA</b> → <b>웹 사이트 설정</b> → <b>마이크</b> → <b>허용</b> → 새로고침</div>
@@ -412,15 +453,187 @@
     const guide = document.getElementById("audMicGuide");
     if (!guide) { if (els.controller) els.controller.classList.remove("mic-guide-open"); return; }
     const toggle = document.getElementById("btnMicGuideToggle");
+    const hero = guide.classList.contains("mic-guide-hero");
     const autoOpen = !mic.active;  // 마이크가 꺼져 있거나 거부·오류 상태면 항상 크게 보여 준다
-    const open = autoOpen || !!local.micGuideOpen;
+    const open = hero ? true : (autoOpen || !!local.micGuideOpen);
     guide.classList.toggle("hidden", !open);
+    guide.classList.toggle("mic-granted", !!mic.active);
     if (toggle) {
       toggle.classList.toggle("hidden", autoOpen);
       toggle.textContent = open ? "🎤 마이크 설정법 닫기" : "🎤 마이크 설정법";
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
     }
     if (els.controller) els.controller.classList.toggle("mic-guide-open", open);
+  }
+
+  // 📱 폰 흔들기 게임 — 시작 전 센서 허용 안내 카드 (아이폰·안드로이드·카톡·터치 폴백)
+  function shakeGuideHtml(hero) {
+    return `<div class="mic-guide shake-guide${hero ? " mic-guide-hero shake-guide-hero" : ""}" id="audShakeGuide" role="note" aria-label="흔들기 센서 허용 방법">
+      <div class="mg-title">📱 흔들기 센서 허용 방법</div>
+      <div class="mic-status mg-status" id="shakeStatusBox"><span class="ms-dot"></span><span id="shakeStatusText">🔴 센서 미연결 — 아래 버튼을 눌러 주세요</span></div>
+      <button type="button" class="big-action cyan shake-allow-big" id="btnShakeAllow">📱 흔들기 센서 허용하기</button>
+      <div class="shake-sensor-test" id="shakeSensorTest">🎉 흔들림 감지됨! <b id="shakeSensorTestN">0</b>회</div>
+      <div class="mg-step"><span class="mg-num">1</span><span>위 <b>버튼을 탭</b> → 팝업에서 <b class="mg-yes">허용</b>을 눌러 주세요!</span></div>
+      <div class="mg-os"><b>📱 아이폰(Safari)</b> 팝업에서 <b>‘동작 및 방향 접근 허용’</b> 선택 <span class="mg-sub">(안 뜨면 설정 → Safari → 동작 및 방향 접근)</span></div>
+      <div class="mg-os"><b>🤖 안드로이드(Chrome)</b> 보통 자동 허용 <span class="mg-sub">(안 되면 주소창 왼쪽 🔒 → 권한 → 센서)</span></div>
+      <div class="mg-os"><b>💬 카톡에서 열었다면</b> 오른쪽 아래 <b>⋮ → 다른 브라우저로 열기</b>로 이동</div>
+      <div class="mg-safe">🔒 움직임 세기만 잠깐 계산해요. 저장하지 않아요.</div>
+      <div class="mg-fallback">센서가 안 되거나 PC면 화면의 큰 <b>[🥤 흔들기!]</b> 터치 버튼으로 똑같이 참여!</div>
+    </div>`;
+  }
+
+  function syncShakeGuide() {
+    const guide = document.getElementById("audShakeGuide");
+    if (!guide) { if (els.controller) els.controller.classList.remove("shake-guide-open"); return; }
+    const toggle = document.getElementById("btnShakeGuideToggle");
+    const hero = guide.classList.contains("mic-guide-hero");
+    const autoOpen = shakeSensor.status !== "on";
+    const open = hero ? true : (autoOpen || !!local.shakeGuideOpen);
+    guide.classList.toggle("hidden", !open);
+    guide.classList.toggle("mic-granted", shakeSensor.status === "on");
+    if (toggle) {
+      toggle.classList.toggle("hidden", autoOpen);
+      toggle.textContent = open ? "📱 센서 설정법 닫기" : "📱 센서 설정법";
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    if (els.controller) els.controller.classList.toggle("shake-guide-open", open);
+  }
+
+  function updateShakeUi() {
+    const box = document.getElementById("shakeStatusBox"), txt = document.getElementById("shakeStatusText"), btn = document.getElementById("btnShakeAllow");
+    if (!box || !txt) return;
+    box.classList.remove("on", "err");
+    if (shakeSensor.status === "on") {
+      box.classList.add("on");
+      txt.textContent = "✅ 센서 준비 완료! 흔들어 보세요!";
+    } else if (shakeSensor.status === "requesting") {
+      txt.textContent = "⏳ 센서 권한을 요청하고 있어요… 팝업에서 '허용'을 눌러 주세요.";
+    } else if (shakeSensor.status === "err") {
+      box.classList.add("err");
+      txt.textContent = shakeSensor.error || "센서를 사용할 수 없어요. 아래 [🥤 흔들기!] 버튼으로 참여해 주세요!";
+    } else if (shakeSensor.status === "unsupported") {
+      box.classList.add("err");
+      txt.textContent = shakeSensor.error || "이 기기/브라우저는 동작 센서가 없어요. 아래 [🥤 흔들기!] 버튼으로 참여해 주세요!";
+    } else {
+      txt.textContent = "🔴 센서 미연결 — 아래 [📱 흔들기 센서 허용하기] 버튼을 눌러 주세요";
+    }
+    if (btn) {
+      btn.disabled = shakeSensor.status === "requesting";
+      btn.textContent = shakeSensor.status === "on" ? "✅ 센서 준비 완료!" : (shakeSensor.status === "requesting" ? "⏳ 권한 요청 중…" : "📱 흔들기 센서 허용하기");
+    }
+    syncShakeGuide();
+  }
+
+  async function enableShakeSensor() {
+    if (shakeSensor.status === "requesting") return;
+    if (typeof window.DeviceMotionEvent === "undefined") {
+      shakeSensor.status = "unsupported";
+      shakeSensor.error = "이 기기/브라우저는 동작 센서를 지원하지 않아요. 아래 [🥤 흔들기!] 버튼으로 참여해 주세요!";
+      updateShakeUi();
+      return;
+    }
+    shakeSensor.status = "requesting";
+    updateShakeUi();
+    try {
+      // iOS 13+ Safari 에서만 requestPermission()으로 사용자 제스처 안에서 권한을 요청한다.
+      // Android Chrome·데스크톱은 보통 자동 허용이라 바로 리스너를 붙인다.
+      const ua = navigator.userAgent || "";
+      const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      if (isIOS && typeof DeviceMotionEvent.requestPermission === "function") {
+        const res = await DeviceMotionEvent.requestPermission();
+        if (res !== "granted") {
+          shakeSensor.status = "err";
+          shakeSensor.error = "센서 권한이 거부되었어요. 설정 → Safari → 동작 및 방향 접근을 허용하거나, 아래 [🥤 흔들기!] 버튼으로 참여해 주세요!";
+          updateShakeUi();
+          return;
+        }
+      }
+      attachMotion();
+    } catch (e) {
+      shakeSensor.status = "err";
+      shakeSensor.error = "센서 권한을 요청하지 못했어요. 아래 [🥤 흔들기!] 버튼으로 참여해 주세요!";
+      updateShakeUi();
+    }
+  }
+
+  function attachMotion() {
+    if (!shakeSensor.listening) {
+      window.addEventListener("devicemotion", onDeviceMotion, { passive: true });
+      shakeSensor.listening = true;
+    }
+    shakeSensor.status = "on";
+    shakeSensor.lastMag = null;
+    shakeSensor.lastShakeAt = 0;
+    shakeSensor.events = 0;
+    updateShakeUi();
+  }
+
+  // 가속도 변화량으로 한 번의 흔들기만 감지 (책상에 놓인 정지 상태의 미세 진동은 무시)
+  function onDeviceMotion(ev) {
+    shakeSensor.events += 1;
+    let strength = 0;
+    const a = ev.accelerationIncludingGravity;
+    if (a && typeof a.x === "number") {
+      const mag = Math.sqrt((a.x || 0) * (a.x || 0) + (a.y || 0) * (a.y || 0) + (a.z || 0) * (a.z || 0));
+      if (shakeSensor.lastMag != null) strength = Math.abs(mag - shakeSensor.lastMag);
+      shakeSensor.lastMag = mag;
+    }
+    const lin = ev.acceleration;
+    if (lin && typeof lin.x === "number") {
+      const lm = Math.sqrt((lin.x || 0) * (lin.x || 0) + (lin.y || 0) * (lin.y || 0) + (lin.z || 0) * (lin.z || 0));
+      if (lm > strength) strength = lm;
+    }
+    if (strength < 7) return;
+    const now = Date.now();
+    if (now - shakeSensor.lastShakeAt < 120) return;
+    shakeSensor.lastShakeAt = now;
+    registerShake("motion");
+  }
+
+  function registerShake(source) {
+    const testEl = document.getElementById("shakeSensorTest");
+    if (testEl) {
+      testEl.classList.remove("bump"); void testEl.offsetWidth; testEl.classList.add("bump");
+      const n = document.getElementById("shakeSensorTestN");
+      if (n) setText("shakeSensorTestN", (local.shakeMotionCount = (local.shakeMotionCount || 0) + 1));
+    }
+    if (!isPlaying("shake")) return;
+    const now = Date.now();
+    if (now - (local.shakeLastSend || 0) < 80) return;
+    local.shakeLastSend = now;
+    rt.rpc("game:action", { action: { type: "shake", source: source } }).then(function (res) {
+      if (!res || !res.ok || res.ignored) return;
+      local.shakeScore = Number(res.score) || 0;
+      local.shakeShakes = Number(res.shakes) || 0;
+      showShakeFeedback(res);
+    }).catch(function () {});
+  }
+
+  function showShakeFeedback(res) {
+    const fb = document.getElementById("audShakeFeedback");
+    const scoreEl = document.getElementById("audShakeScore");
+    const shEl = document.getElementById("audShakeShakes");
+    if (scoreEl) scoreEl.textContent = String(res.score);
+    if (shEl) shEl.textContent = "흔들기 " + (res.shakes || 0) + "회";
+    const diff = (state && state.round && state.round.shakeDifficulty) || "중";
+    let txt = "0", cls = "zero";
+    if (res.gain > 0) { txt = "+" + res.gain; cls = "gain"; }
+    else if (res.gain < 0) { txt = "−2"; cls = "minus"; }
+    else if (diff === "중") { txt = "🟡 잠깐!"; cls = "zero"; }
+    if (fb) {
+      fb.textContent = txt;
+      fb.className = "shake-feedback " + cls + " pop";
+      setTimeout(function () { fb.className = "shake-feedback " + cls; }, 260);
+    }
+    const box = document.getElementById("audShakeCueBox");
+    if (box) {
+      box.classList.remove("hit-ok", "hit-bad", "hit-zero");
+      if (res.gain > 0) box.classList.add("hit-ok");
+      else if (res.gain < 0) box.classList.add("hit-bad");
+      else box.classList.add("hit-zero");
+      setTimeout(function () { box.classList.remove("hit-ok", "hit-bad", "hit-zero"); }, 240);
+    }
+    if (res.gain < 0 && navigator.vibrate) { try { navigator.vibrate(80); } catch (e) {} }
   }
   function autoTimer(round, mode) {
     const now = serverNow();
@@ -446,13 +659,36 @@
       return;
     }
     if (state.phase === "idle" || state.phase === "countdown" || r.preview) {
+      const headHtml = ctrlHead(g, `<span class="ctrl-timer">${state.phase === "countdown" ? "3초 후 시작" : "대기 중"}</span>`);
+      if (state.activeGame === "decibel") {
+        // 🎤 시작 전 — 마이크 허용 안내 카드를 맨 위에 크게!
+        card.innerHTML = `${headHtml}
+          ${micGuideHtml({ hero: true })}
+          <div class="ctrl-hero-icon">${g.icon}</div>
+          <div class="ctrl-wait-title">${escapeHtml(g.name)}</div>
+          <div class="ctrl-desc" style="text-align:center">${escapeHtml(g.desc)}</div>
+          <div class="ctrl-hint-box"><b>🎮 하는 방법</b><br>${escapeHtml(g.help)}</div>
+          <div class="ctrl-hint-box" style="text-align:center;border-color:rgba(255,216,77,.35);background:rgba(255,216,77,.08);color:#ffe89a">호스트가 <b>🏁 시작</b>을 누르면 <b>3 → 2 → 1 → START!</b> 카운트다운 후 자동으로 시작돼요!</div>`;
+        updateMicUi();
+        return;
+      }
+      if (state.activeGame === "shake") {
+        // 📱 시작 전 — 흔들기 센서 허용 안내 카드를 맨 위에 크게!
+        card.innerHTML = `${headHtml}
+          ${shakeGuideHtml(true)}
+          <div class="ctrl-hero-icon">${g.icon}</div>
+          <div class="ctrl-wait-title">${escapeHtml(g.name)}</div>
+          <div class="ctrl-desc" style="text-align:center">${escapeHtml(g.desc)}</div>
+          <div class="ctrl-hint-box"><b>🎮 하는 방법</b><br>${escapeHtml(g.help)}</div>
+          <div class="ctrl-hint-box" style="text-align:center;border-color:rgba(255,216,77,.35);background:rgba(255,216,77,.08);color:#ffe89a">호스트가 <b>🏁 시작</b>을 누르면 <b>3 → 2 → 1 → START!</b> 카운트다운 후 자동으로 시작돼요!</div>`;
+        updateShakeUi();
+        return;
+      }
       let extra = "";
       if (state.activeGame === "lucky" && me) {
         extra = `<div class="ctrl-hint-box" style="text-align:center">🎱 내 입장명 <b>${escapeHtml(me.name || joinedName || "")}</b> 공이 로또 추첨기에 들어가요.</div>`;
-      } else if (state.activeGame === "decibel") {
-        extra = micGuideHtml();
       }
-      card.innerHTML = `${ctrlHead(g, `<span class="ctrl-timer">${state.phase === "countdown" ? "3초 후 시작" : "대기 중"}</span>`)}
+      card.innerHTML = `${headHtml}
         <div class="ctrl-hero-icon">${g.icon}</div>
         <div class="ctrl-wait-title">${escapeHtml(g.name)}</div>
         <div class="ctrl-desc" style="text-align:center">${escapeHtml(g.desc)}</div>
@@ -656,6 +892,49 @@
         <div class="ctrl-my-rank" id="audBowlMsg" style="font-size:14px">3프레임 동안 최대 2번씩, 총 핀 수로 승부!</div>`;
     }
 
+    if (key === "minority") {
+      const myChoice = local.mnChoice || (st.my && st.my.choice) || null;
+      const pts = Number((st.me && st.me.minorityPoints) || 0);
+      const rank = (st.me && st.me.minorityRank) || "-";
+      return `${ctrlHead(g, autoTimer(r))}
+        ${(r.category || r.deckPos) ? `<div class="ox-meta aud-ox-meta" style="margin-bottom:2px">${r.category ? `<span class="ox-cat-badge">${escapeHtml(r.category)}</span>` : ""}${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 5} 문제</span>` : ""}</div>` : ""}
+        <div class="aud-ox-points-bar" id="audMinorityPointsBar">
+          <span class="aop-pts">🏆 내 소수결 포인트 <b id="audMinorityMyPoints">${pts}</b> P</span>
+          <span class="aop-rank">현재 <b id="audMinorityMyRank">${rank}</b>위 <small>/ ${st.playerCount || 0}명</small></span>
+        </div>
+        <div class="aud-ox-question mn-aud-question" id="audMinorityQuestion">${escapeHtml(r.question)}</div>
+        <div class="mn-buttons">
+          <button type="button" class="mn-btn a ${myChoice === "A" ? "selected" : ""}" id="btnMnA" data-choice="A"><span class="mnb-key">A</span><span class="mnb-label">${escapeHtml(r.a)}</span><span class="mnb-count" id="mnCountA">🤫</span></button>
+          <button type="button" class="mn-btn b ${myChoice === "B" ? "selected" : ""}" id="btnMnB" data-choice="B"><span class="mnb-key">B</span><span class="mnb-label">${escapeHtml(r.b)}</span><span class="mnb-count" id="mnCountB">🤫</span></button>
+        </div>
+        <div id="audMinorityMsg" class="ctrl-my-rank" style="font-size:14px">${myChoice ? `내 선택: ${myChoice} · 타이머 전까지 바꿀 수 있어요!` : "A 또는 B를 고르세요! 공개 때 소수파가 승리!"}</div>
+        <div class="aud-ox-point-rule">적은 쪽(소수파)을 고른 사람만 <b>+100P</b> · 동점이면 전원 <b>+50P</b> · 한쪽에 몰리면 0P · 선택 <b id="audMinorityAnswered">${r.answeredCount || 0}</b>명</div>`;
+    }
+
+    if (key === "shake") {
+      const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
+      const dname = diff === "하" ? "자유 흔들기" : (diff === "상" ? "스피드 타이밍" : "타이밍 흔들기");
+      const ddesc = diff === "하" ? "언제 흔들어도 +1!" : (diff === "상" ? "🟢 +1 · ⚡ 피버 +2 · 🔴 멈춰! −2" : "🟢 지금 흔들어! +1 · 🟡 잠깐 멈춰! 0");
+      const score = Math.max(0, Number((st.my && st.my.score) || local.shakeScore || 0));
+      const shakes = Number((st.my && st.my.shakes) || local.shakeShakes || 0);
+      local.shakeScore = score; local.shakeShakes = shakes;
+      return `${ctrlHead(g, autoTimer(r))}
+        <div class="tap-diff-row">
+          <span class="tap-diff-badge diff-${diff}" id="audShakeDifficulty">난이도 ${diff} · ${dname}</span>
+          <span class="tap-speed" id="audShakeShakes">흔들기 ${shakes}회</span>
+        </div>
+        <div class="shake-cue-box" id="audShakeCueBox" data-diff="${diff}" data-cue="idle">
+          <div class="shake-cue-main" id="audShakeCue">${diff === "하" ? "🥤 자유롭게 흔드세요!" : "박자 준비…"}</div>
+          <div class="shake-cue-sub" id="audShakeCueSub">${diff === "하" ? "언제 흔들어도 +1!" : ddesc}</div>
+          <div class="shake-beat-bar"><div class="shake-beat-fill" id="audShakeBeatFill" style="width:0%"></div></div>
+        </div>
+        <div class="shake-score-row"><div class="shake-score-big"><span id="audShakeScore">${score}</span><small>점</small></div><div class="shake-feedback zero" id="audShakeFeedback">${ddesc}</div></div>
+        <button type="button" class="big-action green shake-tap-btn" id="btnShakeTap">🥤 흔들기!</button>
+        ${shakeSensor.status === "on" ? "" : `<div class="small muted" style="text-align:center;margin-top:6px;font-weight:800">📱 아이폰은 위 [흔들기 센서 허용하기] 버튼 → <b>'허용'</b> · 카톡은 <b>다른 브라우저로 열기</b> · 안 되면 위 버튼으로 참여!</div>`}
+        ${shakeGuideHtml(false)}
+        <button type="button" class="mic-guide-toggle hidden" id="btnShakeGuideToggle" aria-expanded="false" aria-controls="audShakeGuide">📱 센서 설정법</button>`;
+    }
+
     if (key === "decibel") {
       return `${ctrlHead(g, autoTimer(r))}
         <div class="decibel-topline"><span class="decibel-peak-num" id="audDbLive">30.0</span><span class="decibel-peak-unit">dB</span></div>
@@ -706,6 +985,8 @@
     if (key === "bowling" && w.total != null) return w.total + "핀";
     if (key === "decibel" && w.peakDb != null) return Number(w.peakDb).toFixed(1) + " dB";
     if (key === "stroop" && w.progress != null) return w.progress + "/" + ((round && round.total) || 8) + "문제";
+    if (key === "shake" && w.score != null) return w.score + "점 · 흔들기 " + (w.shakes || 0) + "회";
+    if (key === "minority" && w.choice) return (w.result === "tie" ? "동점" : "소수파") + " " + w.choice + " · +" + Number(w.gain || 0) + "P";
     return "";
   }
 
@@ -795,6 +1076,39 @@
             <span class="wmr-rank">${w.order || w.rank}</span>
             <span class="wmr-name">${escapeHtml(w.name || "")}${w.clientId === clientId ? " (나)" : ""}</span>
             <span class="wmr-extra">정답 ${escapeHtml(r.answer || "")}${g2 > 0 ? " · +" + g2 + "P" : ""}</span>
+          </div>`;
+        }).join("")}</div>`;
+      }
+    } else if (key === "minority") {
+      const total = Number(r.deckTotal) || 0, pos = Number(r.deckPos) || 0;
+      const setDone = !!r.setComplete || (total > 0 && pos >= total);
+      const ranking = (st.minorityRanking || []).slice(0, 5);
+      const gains = r.pointsAwarded || {};
+      const winMap = {};
+      winners.forEach(function (w) { winMap[w.clientId] = w; });
+      body += `<div class="aud-ox-ranking-card mn-ranking-card ${setDone ? "final" : ""}">
+        <div class="aorc-title">${setDone ? `🏆 소수결 최종 1~5등 <small>· ${total || 5}문제 세트 완료</small>` : "🏆 소수결 포인트 순위 · TOP 5"}</div>
+        ${ranking.map(function (q, i) {
+          const w = winMap[q.clientId];
+          const g = Number(gains[q.clientId] != null ? gains[q.clientId] : (w ? w.gain : 0)) || 0;
+          return `<div class="aorc-row ${i === 0 ? "top" : ""} ${q.clientId === clientId ? "me" : ""}">
+            <span class="aorc-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+            <span class="aorc-name">${escapeHtml(q.name)}${q.clientId === clientId ? " (나)" : ""}</span>
+            ${w ? `<span class="aorc-order">${w.result === "tie" ? "동점" : "소수파"} ${escapeHtml(w.choice || "")}</span>` : ""}
+            ${g > 0 ? `<span class="aorc-gain">+${g}P</span>` : ""}
+            <b class="aorc-pts">${Number(q.points || 0)}P</b>
+          </div>`;
+        }).join("") || `<div class="empty-note">참가자가 없어요.</div>`}
+      </div>`;
+      if (setDone) body += `<div class="aud-ox-setdone">🏁 ${total || 5}문제 세트 완료! 🏆 소수결 최종 1~5등 — 새 세트는 호스트가 <b>🔄 새 세트 시작</b>으로 이어서 시작해요.</div>`;
+      if (r.autoNextAt) body += `<div class="aud-ox-autonext-box">⏭️ 자동 다음 문제 <b id="audOxAutoNext" data-at="${r.autoNextAt}">…</b>초 후 시작!</div>`;
+      if (r.summary) body += `<div class="mn-round-verdict">${escapeHtml(r.summary)}</div>`;
+      if (winners.length && !setDone) {
+        body += `<div class="winners-mobile-list">${winners.map(function (w, i) {
+          return `<div class="winner-mobile-row ${i === 0 ? "top" : ""} ${w.clientId === clientId ? "me" : ""}">
+            <span class="wmr-rank">${i + 1}</span>
+            <span class="wmr-name">${escapeHtml(w.name)}${w.clientId === clientId ? " (나)" : ""}</span>
+            <span class="wmr-extra">${w.result === "tie" ? "동점" : "소수파"} ${escapeHtml(w.choice || "")} · +${Number(w.gain || 0)}P</span>
           </div>`;
         }).join("")}</div>`;
       }
@@ -892,6 +1206,29 @@
       return `<div class="my-rank-card ox-points-card ${cls}" id="audMyRank">
         <div class="mrc-kicker">${kicker}</div>
         <div class="mrc-rank">🏆 내 초성 포인트: <b>${totalPts} P</b> · ${r.setComplete ? "최종 " : ""}<b>${rank}위</b> <span>/ ${totalN}명 중</span></div>
+        ${extra ? `<div class="mrc-record">${escapeHtml(extra)}</div>` : ""}
+      </div>`;
+    }
+
+    if (key === "minority") {
+      const mine = state.my || {};
+      const ch = local.mnChoice || mine.choice;
+      const res = mine.result || "none";
+      const gained = Number(mine.points || 0);
+      const totalPts = Number((state.me && state.me.minorityPoints) || 0);
+      const rank = (state.me && state.me.minorityRank) || "-";
+      const totalN = state.playerCount || 0;
+      const myRow = mine.standing;
+      const extra = myRow ? myRow.extra : "";
+      let kicker, cls = "";
+      if (res === "minority") { kicker = `🎉 소수파 ${ch || ""} 선택! +${gained} P 획득!`; cls = "first"; }
+      else if (res === "tie") { kicker = `🤝 동점! 양쪽 모두 소수 — +${gained} P!`; cls = "top"; }
+      else if (res === "same") { kicker = `😅 전원 같은 선택 (${ch || ""}) · +0 P`; }
+      else if (res === "majority") { kicker = `❌ 다수파 ${ch || ""} 선택 · +0 P — 다음엔 소수를 노려요!`; }
+      else { kicker = "⌛ 미선택 · +0 P — 다음 문제에서 눈치를 발휘해요!"; }
+      return `<div class="my-rank-card ox-points-card ${cls}" id="audMyRank">
+        <div class="mrc-kicker">${kicker}</div>
+        <div class="mrc-rank">🏆 내 소수결 포인트: <b>${totalPts} P</b> · ${r.setComplete ? "최종 " : ""}<b>${rank}위</b> <span>/ ${totalN}명 중</span></div>
         ${extra ? `<div class="mrc-record">${escapeHtml(extra)}</div>` : ""}
       </div>`;
     }
@@ -1213,6 +1550,20 @@
       return;
     }
 
+    if (key === "minority") {
+      [document.getElementById("btnMnA"), document.getElementById("btnMnB")].forEach(function (b) {
+        if (!b) return;
+        b.addEventListener("click", function () { submitMinority(b.dataset.choice); });
+      });
+      return;
+    }
+    if (key === "shake") {
+      const btn = document.getElementById("btnShakeTap");
+      if (btn) btn.addEventListener("pointerdown", function (ev) { ev.preventDefault(); registerShake("tap"); });
+      updateShakeUi();
+      updateShakeCueUi();
+      return;
+    }
     if (key === "decibel") {
       const micBtn = document.getElementById("btnMicToggle");
       if (micBtn) micBtn.addEventListener("click", function () { toggleMic("decibel"); });
@@ -2078,6 +2429,94 @@
     }
   }
 
+  // ------------------------------------------------------------------ 🤔 minority (소수결) / 🥤 shake (폰 흔들기)
+  function submitMinority(choice) {
+    if (!isPlaying("minority")) return;
+    const prev = local.mnChoice;
+    local.mnChoice = choice;
+    local.mnPending = true;
+    updateMinorityDynamic();
+    rt.rpc("game:action", { action: { type: "choice", choice: choice } }).then(function (res) {
+      local.mnPending = false;
+      if (!res.ok) {
+        if (res.message) toast(res.message, "warn", 1400);
+        local.mnChoice = prev;
+        updateMinorityDynamic();
+      }
+    }).catch(function (e) {
+      local.mnPending = false;
+      local.mnChoice = prev;
+      updateMinorityDynamic();
+      toast(e.message || "선택을 보내지 못했어요.", "err", 1400);
+    });
+  }
+
+  function updateMinorityDynamic() {
+    if (!state || !state.round || state.activeGame !== "minority") return;
+    const r = state.round;
+    const mine = local.mnChoice || (state.my && state.my.choice) || null;
+    ["A", "B"].forEach(function (ch) {
+      const b = document.getElementById(ch === "A" ? "btnMnA" : "btnMnB");
+      if (b) b.classList.toggle("selected", mine === ch);
+    });
+    setText("audMinorityAnswered", r.answeredCount || 0);
+    const msg = document.getElementById("audMinorityMsg");
+    if (msg) {
+      const txt = mine ? `내 선택: ${mine} · 타이머 전까지 바꿀 수 있어요!` : "A 또는 B를 고르세요! 공개 때 소수파가 승리!";
+      if (msg.textContent !== txt) msg.textContent = txt;
+    }
+    setText("audMinorityMyPoints", Number((state.me && state.me.minorityPoints) || 0));
+    setText("audMinorityMyRank", (state.me && state.me.minorityRank) || "-");
+  }
+
+  function updateShakeDynamic() {
+    if (!state || !state.round || state.activeGame !== "shake") return;
+    const mine = state.my || {};
+    const fresh = Date.now() - (local.shakeLastSend || 0) > 600;
+    if (mine.score != null && (fresh || !local.shakeScore)) local.shakeScore = Math.max(0, Number(mine.score) || 0);
+    if (mine.shakes != null && (fresh || !local.shakeShakes)) local.shakeShakes = Number(mine.shakes) || 0;
+    setText("audShakeScore", local.shakeScore || 0);
+    setText("audShakeShakes", "흔들기 " + (local.shakeShakes || 0) + "회");
+    updateShakeCueUi();
+  }
+
+  function updateShakeCueUi() {
+    if (!state || state.activeGame !== "shake" || state.phase !== "playing" || !state.round || state.round.preview) return;
+    const r = state.round;
+    const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
+    const box = document.getElementById("audShakeCueBox");
+    const main = document.getElementById("audShakeCue");
+    const sub = document.getElementById("audShakeCueSub");
+    const fill = document.getElementById("audShakeBeatFill");
+    if (!box || !main || !fill) return;
+    const now = serverNow();
+    if (diff === "하") {
+      if (main.textContent !== "🥤 자유롭게 흔드세요!") main.textContent = "🥤 자유롭게 흔드세요!";
+      if (sub && sub.textContent !== "언제 흔들어도 +1!") sub.textContent = "언제 흔들어도 +1!";
+      if (box.dataset.cue !== "free") box.dataset.cue = "free";
+      const span = Math.max(1, r.endsAt - r.startedAt);
+      fill.style.width = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100)) + "%";
+      return;
+    }
+    const cue = shakeCueNow(r, now);
+    if (!cue) return;
+    const labels = {
+      go: ["🟢 지금 흔들어!", "흔들면 +1!"],
+      hold: ["🟡 잠깐 멈춰!", "지금은 0점 — 잠시 쉬어요"],
+      fever: ["⚡ 피버 타임! 2배!", "흔들면 +2!!"],
+      freeze: ["🔴 멈춰! (FREEZE)", "흔들면 −2! 꼭 멈추세요!"],
+    };
+    const lb = labels[cue.k] || ["…", ""];
+    if (main.textContent !== lb[0]) {
+      main.textContent = lb[0];
+      box.classList.remove("cue-pop"); void box.offsetWidth; box.classList.add("cue-pop");
+    }
+    if (sub && sub.textContent !== lb[1]) sub.textContent = lb[1];
+    if (box.dataset.cue !== cue.k) box.dataset.cue = cue.k;
+    const span = Math.max(1, cue.e - cue.s);
+    fill.style.width = Math.max(0, Math.min(100, ((now - cue.s) / span) * 100)) + "%";
+  }
+
   function updateDecibelDynamic() {
     if (!state || !state.round || state.activeGame !== "decibel") return;
     const r = state.round;
@@ -2120,22 +2559,28 @@
   // ------------------------------------------------------------------ microphones
   function updateMicUi() {
     const box = document.getElementById("micStatusBox"), textEl = document.getElementById("micStatusText"), btn = document.getElementById("btnMicToggle");
+    const allowBtn = document.getElementById("btnMicAllowIdle");
+    const playingDecibel = !!(state && state.activeGame === "decibel" && state.phase === "playing");
     if (!box || !textEl) return;
     box.classList.remove("on", "err");
     if (mic.status === "on") {
       box.classList.add("on");
-      textEl.textContent = "🟢 마이크 ON — 실시간 소리를 측정 중이에요!";
+      textEl.textContent = playingDecibel ? "🟢 마이크 ON — 실시간 소리를 측정 중이에요!" : "✅ 마이크 준비 완료! 시작하면 바로 소리를 측정해요.";
     } else if (mic.status === "requesting") {
       textEl.textContent = "⏳ 마이크 권한을 요청하고 있어요… 팝업에서 '허용'을 눌러 주세요.";
     } else if (mic.status === "err") {
       box.classList.add("err");
       textEl.textContent = mic.error || "마이크를 사용할 수 없어요. 아래 버튼으로 참여해 주세요!";
     } else {
-      textEl.textContent = "🎤 마이크를 허용하면 실제 소리를 dB로 측정해요. (HTTPS 필요 · 거부 시 아래 버튼으로 참여!)";
+      textEl.textContent = "🔴 마이크 미연결 — 아래 [🎤 마이크 허용하기] 버튼을 눌러 주세요.";
     }
     if (btn) {
       btn.disabled = mic.status === "requesting";
       btn.textContent = mic.active ? "⏹ 마이크 끄기" : (mic.status === "requesting" ? "⏳ 권한 요청 중…" : "🎤 마이크 켜기");
+    }
+    if (allowBtn) {
+      allowBtn.disabled = mic.status === "requesting";
+      allowBtn.textContent = mic.active ? "✅ 마이크 준비 완료!" : (mic.status === "requesting" ? "⏳ 권한 요청 중…" : "🎤 마이크 허용하기");
     }
     syncMicGuide();
   }
@@ -2173,7 +2618,9 @@
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       // If user left the game while permission prompt was open, stop the stream immediately.
-      if (!state || state.activeGame !== game || state.phase !== "playing") {
+      // 🎤 데시벨은 시작 전(idle·countdown)에 미리 허용해 둘 수 있다 (같은 게임이 ended 되거나 바뀌면 종료).
+      const sameGameCtx = state && state.activeGame === game && state.phase !== "ended" && state.activeGame !== null;
+      if (!sameGameCtx) {
         try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
         mic.status = "off"; updateMicUi();
         return;
@@ -2185,6 +2632,7 @@
         updateMicUi(); return;
       }
       const ctx = new AC();
+      try { if (ctx.state === "suspended") ctx.resume().catch(function () {}); } catch (e) {}
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -2276,6 +2724,8 @@
       case "snowball": updateSnowDynamic(); break;
       case "bowling": updateBowlingDynamic(); break;
       case "decibel": updateDecibelDynamic(); break;
+      case "minority": updateMinorityDynamic(); break;
+      case "shake": updateShakeDynamic(); break;
       default: break;
     }
   }
@@ -2329,6 +2779,8 @@
     else if (key === "snowball") { updateSnowTargets(); if (local.snowCharging) updateSnowChargeUi(); }
     else if (key === "kart") updateKartCooldownUi();
     else if (key === "clicker") updateClickerTick();
+    else if (key === "shake") { updateShakeCueUi(); updateShakeDynamic(); }
+    else if (key === "minority") updateMinorityDynamic();
   }
 
   function updateClickerTick() {
@@ -2361,6 +2813,19 @@
   }, true);
 
   // ------------------------------------------------------------------ boot
+  // 위임 클릭 핸들러 — idle/playing 어디서든 재생성되는 허용 버튼들
+  document.addEventListener("click", function (ev) {
+    const t = ev.target && ev.target.closest ? ev.target.closest("#btnMicAllowIdle, #btnShakeAllow, #btnShakeGuideToggle") : null;
+    if (!t) return;
+    if (t.id === "btnMicAllowIdle") {
+      toggleMic("decibel");
+    } else if (t.id === "btnShakeAllow") {
+      enableShakeSensor();
+    } else if (t.id === "btnShakeGuideToggle") {
+      local.shakeGuideOpen = !local.shakeGuideOpen;
+      syncShakeGuide();
+    }
+  });
   initJoin();
   connect();
   setInterval(audTick, 60);

@@ -2,7 +2,7 @@
 """End-to-end verification for 🎮 MC 송명인 QR 레크리에이션.
 
 Starts a real uvicorn server in a subprocess, exercises HTTP & WebSocket flows,
-all 13 games, 3-second countdown, balloon seconds, decibel Top 5, lotto lucky draw,
+all 15 games, 3-second countdown, balloon seconds, decibel Top 5, lotto lucky draw,
 demo participants, MC remote (PIN), chat/board, score-free results, and cleans the server up afterwards.
 """
 from __future__ import annotations
@@ -153,7 +153,7 @@ async def run_tests():
         assert_true(status == 200 and "text/html" in ctype and contains in body.lower(), f"GET {path} failed: {status} {ctype}")
     status, _, body = http_get("/api/health")
     health = json.loads(body)
-    assert_true(status == 200 and health["ok"] and health["games"] == 13, f"health failed: {health}")
+    assert_true(status == 200 and health["ok"] and health["games"] == 15, f"health failed: {health}")
     assert_true(health.get("autoNextDelayMs") == 5000, f"health autoNextDelayMs should be 5000: {health}")
     status, _, body = http_get("/api/games")
     games_api = json.loads(body)["games"]
@@ -161,7 +161,7 @@ async def run_tests():
     assert_true(all(g["name"] != "광클 배틀" for g in games_api), "old clicker name still present")
     status, ctype, body = http_get("/api/qr.png?text=" + urllib.parse.quote("https://example.com/join"))
     assert_true(status == 200 and ctype.startswith("image/png") and len(body) > 500, "QR endpoint failed")
-    print("   OK: /, /join, /host, /remote, /api/health (13 games), /api/qr.png, 터치터치 rename")
+    print("   OK: /, /join, /host, /remote, /api/health (15 games), /api/qr.png, 터치터치 rename")
 
     # ---------------------------------------------------------------- 2. Remote PIN gate
     print("2) Remote PIN protection ...")
@@ -744,7 +744,50 @@ async def run_tests():
         assert_true(all(w.get("team") in ("A", "B") and w.get("name") for w in winners), "decibel winner team/name missing")
         print(f"   OK: decibel Top 5 → {[(w['name'], w['peakDb']) for w in winners]}")
         assert_true(winners[0]["peakDb"] > 120, f"demo decibel peak should exceed 120 dB without a cap: {winners}")
-        print("   OK: all 13 games ran in demo mode with live virtual actions")
+
+        # 14 minority — demo bots choose A/B, timer auto-reveals (no manual finish)
+        await remote.rpc("game:select", game="minority")
+        await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "idle", label="demo minority idle")
+        mn_deck = [
+            {"q": "시연 소수결 1: 짜장 vs 짬뽕", "a": "짜장", "b": "짬뽕"},
+            {"q": "시연 소수결 2: 여름 vs 겨울", "a": "여름", "b": "겨울"},
+        ]
+        await remote.rpc("minority:reset_points")
+        await start_playing("minority", {"question": mn_deck[0]["q"], "a": mn_deck[0]["a"], "b": mn_deck[0]["b"],
+                                         "category": "시연", "deckPos": 1, "deckTotal": 2, "deck": mn_deck, "duration": 3})
+        hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 1,
+                                    timeout=9, label="demo minority Q1 auto ended")
+        rd = hst["round"]
+        assert_true(rd["revealed"] is True and rd["answeredCount"] == 6 and sum(rd["counts"].values()) == 6,
+                    f"demo minority Q1 should have 6 bot choices: answered={rd.get('answeredCount')} counts={rd.get('counts')}")
+        assert_true(rd["minoritySide"] == "B" and rd["counts"] == {"A": 4, "B": 2}, f"demo minority Q1 minority side wrong: {rd.get('counts')} side={rd.get('minoritySide')}")
+        assert_true(any(v > 0 for k, v in (hst.get("minorityPoints") or {}).items() if str(k).startswith("demo-")),
+                    f"demo minority bots should earn points: {hst.get('minorityPoints')}")
+        assert_true(rd.get("autoNextAt") and rd.get("hasNext") is True, "demo minority Q1 should schedule auto-next")
+        r = await remote.rpc("minority:next")
+        assert_true(r.get("ok") and r.get("deckPos") == 2, f"demo minority manual next to Q2 failed: {r}")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and s["round"].get("deckPos") == 2,
+                                    timeout=4, label="demo minority Q2 playing")
+        assert_true(hst["serverTime"] - hst["round"]["startedAt"] < 1200, "demo minority Q2 should start right away (skip countdown)")
+        hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 2,
+                                    timeout=9, label="demo minority Q2 auto ended")
+        assert_true(hst["round"].get("setComplete") is True and "2문제 세트 완료" in hst["round"].get("summary", ""),
+                    f"demo minority should complete 2-question set: {hst['round'].get('summary')}")
+        print("   OK: 🤖 시연 참가자 소수결 2문제 자동 진행 (선택→타이머 공개→자동 다음 문제→세트 완료)")
+
+        # 15 shake — demo bots shake in sync with GO/FEVER cues
+        await remote.rpc("game:select", game="shake")
+        await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "idle", label="demo shake idle")
+        await start_playing("shake", {"duration": 10, "shakeDifficulty": "중"})
+        await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and max(s["round"].get("scores", {}).values(), default=0) >= 2,
+                              timeout=6, label="demo shake scores")
+        hst = await finish_if_playing("shake")
+        sw = hst["round"]["winners"]
+        assert_true(len(sw) >= 1 and all(w.get("score", 0) > 0 and w.get("shakes", 0) > 0 for w in sw), f"demo shake winners wrong: {sw}")
+        assert_true([w["score"] for w in sw] == sorted([w["score"] for w in sw], reverse=True), f"shake winners not sorted: {sw}")
+        assert_true(all(str(w["clientId"]).startswith("demo-") for w in sw[:2]), f"demo shake winners should include demo bots: {sw}")
+        print(f"   OK: 🤖 시연 참가자 폰 흔들기 → Top {len(sw)} {[(w['name'], w['score']) for w in sw[:3]]}")
+        print("   OK: all 15 games ran in demo mode with live virtual actions")
 
         # ------------------------------------------------------------ 8. Demo OFF cleanup
         print("8) Demo OFF cleanup ...")
@@ -1660,6 +1703,383 @@ async def run_chosung_auto_tests():
                 print("--- chosung auto server log tail ---\n" + log2[-4000:])
 
 
+async def run_new_games_tests():
+    """🤔 소수결 눈치게임 + 🥤 폰 흔들기 배틀 전체 흐름 (별도 테스트 서버: 짧은 카운트다운·자동 넘김).
+
+    - 소수결: 선택 변경 · 다수/소수 채점 · 동점(+50P) · 만장일치(0P) · 자동 다음 문제 · 마지막 문제 수동 넘김 → 세트 완료 최종 1~5등
+              · 자동 OFF 수동 다음 문제 · 포인트 초기화 · 단일 직접 입력 문제
+    - 흔들기: 10/15/30초 프리셋 · 하(자유 +1)/중(GO +1·HOLD 0)/상(GO +1·FEVER +2·FREEZE −2) 타이밍 큐 · 디바운스 · Top 5
+    - 시연 참가자(🤖) 두 게임 자동 플레이
+    """
+    print("15) 🤔 소수결 눈치게임 + 🥤 폰 흔들기 배틀 (multi-round / timing cues / demo) ...")
+    env = dict(os.environ)
+    env["QRREC_AUTO_NEXT_DELAY_MS"] = "200"
+    env["QRREC_COUNTDOWN_MS"] = "400"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(PORT2), "--log-level", "warning"],
+        cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+    )
+    try:
+        started = False
+        for _ in range(80):
+            await asyncio.sleep(0.15)
+            try:
+                with urllib.request.urlopen(BASE2 + "/api/health", timeout=1) as resp:
+                    if resp.status == 200:
+                        started = True
+                        break
+            except Exception:
+                pass
+        if not started:
+            raise RuntimeError("new-games test server did not start in time")
+
+        def assert_true(cond, msg=""):
+            if not cond:
+                raise AssertionError(msg)
+
+        def cue_at(rd: dict, t: int):
+            pat = rd.get("pattern") or []
+            if not pat:
+                return None
+            total = int(rd.get("patternTotalMs") or sum(p["ms"] for p in pat))
+            el = t - int(rd["startedAt"])
+            if el < 0 or t >= int(rd["endsAt"]):
+                return None
+            off = el % total
+            acc = 0
+            for p in pat:
+                if off < acc + p["ms"]:
+                    return p["k"], acc + p["ms"] - off
+                acc += p["ms"]
+            return None
+
+        class Clock:
+            def __init__(self, host):
+                self.host = host
+                self.sid = None
+                self.wall = 0.0
+
+            async def now(self) -> int:
+                st = self.host.st or {}
+                if id(st) != self.sid:
+                    self.sid = id(st)
+                    self.wall = time.time() * 1000
+                    await asyncio.sleep(0.012)
+                return int(st.get("serverTime", 0) + (time.time() * 1000 - self.wall))
+
+        async def wait_cue(host, clock, kind: str, timeout: float = 14.0, min_remaining_ms: int = 230):
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                st = host.st or {}
+                rd = st.get("round") or {}
+                if st.get("phase") == "playing" and rd.get("key") == "shake":
+                    now = await clock.now()
+                    c = cue_at(rd, now)
+                    if c and c[0] == kind and c[1] >= min_remaining_ms:
+                        return c
+                await asyncio.sleep(0.03)
+            raise AssertionError(f"shake cue '{kind}' not reached within {timeout}s")
+
+        async with WSClient("host", ws_base=WS_BASE2) as host, WSClient("remote", "1234", ws_base=WS_BASE2) as remote, \
+                WSClient("audience", ws_base=WS_BASE2) as a1, WSClient("audience", ws_base=WS_BASE2) as a2, \
+                WSClient("audience", ws_base=WS_BASE2) as a3:
+            await host.wait_state(lambda s: True, timeout=3, label="ng host")
+            await remote.wait_state(lambda s: True, timeout=3, label="ng remote")
+            cids = ["ng-1-" + uuid.uuid4().hex[:6], "ng-2-" + uuid.uuid4().hex[:6], "ng-3-" + uuid.uuid4().hex[:6]]
+            for i, cl in enumerate((a1, a2, a3)):
+                rr = await cl.rpc("player:join", clientId=cids[i], nickname=f"눈치{i + 1}", team="auto")
+                assert_true(rr.get("ok"), f"ng join failed: {rr}")
+            await host.wait_state(lambda s: s["connectedCount"] == 3, timeout=3, label="ng 3 players")
+            clock = Clock(host)
+
+            # ===================================================== MINORITY
+            await remote.rpc("game:select", game="minority")
+            await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "idle", timeout=3, label="mn idle")
+            rr = await remote.rpc("minority:reset_points")
+            assert_true(rr["ok"] and rr.get("minorityRoundsPlayed") == 0, f"minority reset failed: {rr}")
+
+            deck = [
+                {"q": "1번: 짜장 vs 짬뽕", "a": "짜장", "b": "짬뽕"},
+                {"q": "2번: 동점 테스트", "a": "고양이", "b": "강아지"},
+                {"q": "3번: 만장일치 테스트", "a": "찬성", "b": "반대"},
+                {"q": "4번: 마지막 문제", "a": "왼쪽", "b": "오른쪽"},
+            ]
+            rr = await remote.rpc("game:start", game="minority", config={
+                "question": deck[0]["q"], "a": deck[0]["a"], "b": deck[0]["b"], "category": "🧪 테스트",
+                "deckPos": 1, "deckTotal": 4, "deck": deck, "duration": 3,
+            })
+            assert_true(rr["ok"], f"minority start failed: {rr}")
+            await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "countdown", timeout=2, label="mn countdown")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing", timeout=4, label="mn playing")
+            rd = hst["round"]
+            assert_true(rd["question"] == deck[0]["q"] and rd["a"] == "짜장" and rd["b"] == "짬뽕", f"minority Q1 text wrong: {rd}")
+            assert_true(rd["deckPos"] == 1 and rd["deckTotal"] == 4 and rd["hasNext"] is True and rd["autoNext"] is True, f"minority Q1 deck meta wrong: {rd}")
+            assert_true(abs((rd["endsAt"] - rd["startedAt"]) - 3000) < 40, f"minority duration wrong: {rd['endsAt'] - rd['startedAt']}")
+            assert_true(rd["revealed"] is False and rd["counts"] == {"A": 0, "B": 0} and rd["answeredCount"] == 0, f"minority should hide counts before reveal: {rd.get('counts')}")
+            ast = await a1.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and (s.get("round") or {}).get("key") == "minority", timeout=3, label="mn aud playing")
+            ard = ast["round"]
+            assert_true(ard.get("question") == deck[0]["q"] and ard.get("counts") == {"A": 0, "B": 0}, f"aud minority round wrong: {ard}")
+            assert_true("choices" not in ard and "players" not in ard and "players" not in ast and "minorityPoints" not in ast,
+                        f"aud minority payload leaked full maps: {list(ard.keys())} / {list(ast.keys())}")
+            # 선택 변경 자유 (a1: B → A) · a2 A · a3 B → A 2명 vs B 1명 → 소수파 B = a3 +100P
+            r = await a1.rpc("game:action", action={"type": "choice", "choice": "B"})
+            assert_true(r["ok"] and r["choice"] == "B", r)
+            r = await a1.rpc("game:action", action={"type": "choice", "choice": "A"})
+            assert_true(r["ok"] and r["choice"] == "A", f"minority choice change before timer end failed: {r}")
+            assert_true((await a2.rpc("game:action", action={"type": "choice", "choice": "A"}))["ok"], "a2 choice failed")
+            assert_true((await a3.rpc("game:action", action={"type": "choice", "choice": "B"}))["ok"], "a3 choice failed")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 1,
+                                         timeout=8, label="mn Q1 ended")
+            rd = hst["round"]
+            assert_true(rd["revealed"] is True and rd["counts"] == {"A": 2, "B": 1} and rd["answeredCount"] == 3, f"minority Q1 counts wrong: {rd.get('counts')} answered={rd.get('answeredCount')}")
+            assert_true(rd["minoritySide"] == "B" and rd["tie"] is False and rd["unanimous"] is False, f"minority Q1 side wrong: side={rd.get('minoritySide')} tie={rd.get('tie')}")
+            assert_true(len(rd["winners"]) == 1 and rd["winners"][0]["clientId"] == cids[2] and rd["winners"][0]["gain"] == 100, f"minority Q1 winner wrong: {rd['winners']}")
+            assert_true(rd["pointsAwarded"].get(cids[2]) == 100 and rd["pointsAwarded"].get(cids[0]) == 0 and rd["pointsAwarded"].get(cids[1]) == 0,
+                        f"minority Q1 points wrong: {rd['pointsAwarded']}")
+            assert_true("소수파 B 승리" in rd["summary"] and "+100P" in rd["summary"], f"minority Q1 summary wrong: {rd['summary']}")
+            assert_true(rd.get("autoNextAt") and rd["hasNext"] is True, "minority Q1 should schedule auto-next")
+            stg = {row["clientId"]: row for row in rd["standings"]}
+            assert_true(stg[cids[2]]["rank"] == 1 and "소수파 B" in stg[cids[2]]["extra"] and "+100P" in stg[cids[2]]["extra"], f"minority Q1 standing wrong: {stg[cids[2]]}")
+            assert_true("다수파 A" in stg[cids[0]]["extra"] and "0P" in stg[cids[0]]["extra"], f"minority majority standing wrong: {stg[cids[0]]}")
+            ast = await a3.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="mn aud Q1 ended")
+            assert_true((ast.get("my") or {}).get("choice") == "B" and ast["my"].get("points") == 100 and ast["my"].get("result") == "minority", f"a3 personal minority my wrong: {ast.get('my')}")
+            assert_true((ast.get("me") or {}).get("minorityPoints") == 100 and (ast.get("me") or {}).get("minorityRank") == 1, f"a3 me minority points wrong: {ast.get('me')}")
+            a1_st = await a1.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=3, label="mn aud a1 Q1 ended")
+            assert_true((a1_st.get("my") or {}).get("points") == 0 and a1_st["my"].get("result") == "majority" and a1_st["my"].get("choice") == "A", f"a1 majority my wrong: {a1_st.get('my')}")
+            assert_true("pointsAwarded" in ast["round"] and all(k in {cids[0], cids[1], cids[2]} for k in ast["round"]["pointsAwarded"]), "aud minority pointsAwarded should be small top map")
+
+            # 자동 다음 문제 → Q2 (동점 테스트): a1 A, a2 B, a3 미선택 → 1:1 동점 → a1·a2 +50P
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and s["round"].get("deckPos") == 2,
+                                         timeout=4, label="mn Q2 auto playing")
+            assert_true(hst["serverTime"] - hst["round"]["startedAt"] < 1000, f"minority Q2 auto-next should skip countdown: lag={hst['serverTime'] - hst['round']['startedAt']}")
+            assert_true(hst["round"]["question"] == deck[1]["q"] and hst["round"]["a"] == "고양이", f"minority Q2 text wrong: {hst['round']}")
+            assert_true((await a1.rpc("game:action", action={"type": "choice", "choice": "A"}))["ok"], "Q2 a1")
+            assert_true((await a2.rpc("game:action", action={"type": "choice", "choice": "B"}))["ok"], "Q2 a2")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 2,
+                                         timeout=8, label="mn Q2 ended")
+            rd = hst["round"]
+            assert_true(rd["counts"] == {"A": 1, "B": 1} and rd["tie"] is True and rd["minoritySide"] is None, f"minority Q2 tie wrong: counts={rd.get('counts')} tie={rd.get('tie')}")
+            assert_true(rd["pointsAwarded"].get(cids[0]) == 50 and rd["pointsAwarded"].get(cids[1]) == 50 and rd["pointsAwarded"].get(cids[2]) == 0, f"minority tie points wrong: {rd['pointsAwarded']}")
+            assert_true(len(rd["winners"]) == 2 and all(w["result"] == "tie" and w["gain"] == 50 for w in rd["winners"]), f"minority tie winners wrong: {rd['winners']}")
+            assert_true("동점!" in rd["summary"] and "+50P" in rd["summary"], f"minority tie summary wrong: {rd['summary']}")
+            assert_true(hst["minorityPoints"].get(cids[0]) == 50 and hst["minorityPoints"].get(cids[1]) == 50 and hst["minorityPoints"].get(cids[2]) == 100, f"minority totals after Q2 wrong: {hst['minorityPoints']}")
+            ast2 = await a3.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=3, label="mn aud Q2 ended")
+            assert_true((ast2.get("my") or {}).get("result") == "none" and ast2["my"].get("points") == 0, f"a3 non-voter wrong: {ast2.get('my')}")
+
+            # Q3 만장일치: 모두 A → 전원 0P
+            await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and s["round"].get("deckPos") == 3, timeout=4, label="mn Q3 playing")
+            for cl in (a1, a2, a3):
+                assert_true((await cl.rpc("game:action", action={"type": "choice", "choice": "A"}))["ok"], "Q3 choice")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 3,
+                                         timeout=8, label="mn Q3 ended")
+            rd = hst["round"]
+            assert_true(rd["counts"] == {"A": 3, "B": 0} and rd["unanimous"] is True and rd["tie"] is False, f"minority Q3 unanimous wrong: counts={rd.get('counts')} unanimous={rd.get('unanimous')}")
+            assert_true(len(rd["winners"]) == 0 and all(v == 0 for v in rd["pointsAwarded"].values()), f"minority unanimous should give 0P: {rd['pointsAwarded']}")
+            assert_true("전원 같은 선택!" in rd["summary"] and "0P" in rd["summary"], f"minority unanimous summary wrong: {rd['summary']}")
+            assert_true(hst["minorityPoints"].get(cids[0]) == 50 and hst["minorityPoints"].get(cids[2]) == 100, f"minority points should not change on unanimous: {hst['minorityPoints']}")
+
+            # Q4 마지막 문제: 진행 중 ⏭ 수동 넘김(minority:next) → 현재 문제 공개·채점 후 세트 완료
+            await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and s["round"].get("deckPos") == 4, timeout=4, label="mn Q4 playing")
+            assert_true((await a1.rpc("game:action", action={"type": "choice", "choice": "B"}))["ok"], "Q4 a1")
+            assert_true((await a2.rpc("game:action", action={"type": "choice", "choice": "B"}))["ok"], "Q4 a2")
+            assert_true((await a3.rpc("game:action", action={"type": "choice", "choice": "A"}))["ok"], "Q4 a3")
+            r = await remote.rpc("minority:next")
+            assert_true(r.get("ok") is False and r.get("setComplete") is True and r.get("revealedLast") is True,
+                        f"minority manual next on last question should reveal + complete set: {r}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 4,
+                                         timeout=3, label="mn Q4 ended")
+            rd = hst["round"]
+            assert_true(rd["minoritySide"] == "A" and rd["pointsAwarded"].get(cids[2]) == 100, f"minority Q4 scoring wrong: {rd.get('pointsAwarded')}")
+            assert_true(rd["setComplete"] is True and rd["hasNext"] is False, f"minority Q4 setComplete wrong: {rd.get('setComplete')}")
+            assert_true("4문제 세트 완료" in rd["summary"] and "소수결 최종 1~5등" in rd["summary"], f"minority final summary wrong: {rd['summary']}")
+            assert_true(rd["minorityRoundsPlayed"] == 4, f"minority rounds played wrong: {rd.get('minorityRoundsPlayed')}")
+            ranking = hst["minorityRanking"]
+            assert_true(ranking[0]["clientId"] == cids[2] and ranking[0]["points"] == 200 and ranking[0]["correct"] == 2, f"minority final ranking #1 wrong: {ranking[:3]}")
+            assert_true(ranking[1]["points"] == 50 and ranking[2]["points"] == 50, f"minority final ranking #2/#3 wrong: {ranking[:3]}")
+            fin_aud = await a3.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 4, timeout=3, label="mn aud Q4 ended")
+            assert_true(fin_aud["round"].get("setComplete") is True and (fin_aud.get("me") or {}).get("minorityPoints") == 200,
+                        f"aud minority final state wrong: {fin_aud['round'].get('setComplete')} pts={(fin_aud.get('me') or {}).get('minorityPoints')}")
+            assert_true(len(fin_aud.get("minorityRanking") or []) == 3 and fin_aud["minorityRanking"][0]["clientId"] == cids[2],
+                        f"aud minority final ranking top wrong: {fin_aud.get('minorityRanking')}")
+            print("   OK: 🤔 소수결 4문제 세트 — 선택 변경 · 소수파 +100P · 동점 +50P · 만장일치 0P · 자동/수동 다음 문제 · 세트 완료 최종 1~5등")
+
+            # 자동 OFF + 수동 다음 문제 + 단일 직접 입력 문제 + 포인트 초기화
+            r = await remote.rpc("minority:set_auto_next", enabled=False)
+            assert_true(r["ok"] and r.get("minorityAutoNext") is False, f"minority auto-next OFF failed: {r}")
+            hst = await host.wait_state(lambda s: s.get("minorityAutoNext") is False, timeout=2, label="mn autoNext off state")
+            rr = await remote.rpc("game:start", game="minority", config={"question": "단일 문제: 아침 vs 저녁", "a": "아침", "b": "저녁",
+                                                                        "category": "✍️ 직접 입력", "deckPos": 0, "deckTotal": 0, "deck": [], "duration": 3})
+            assert_true(rr["ok"], f"minority custom single start failed: {rr}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and s["round"].get("question") == "단일 문제: 아침 vs 저녁", timeout=4, label="mn custom playing")
+            rd = hst["round"]
+            assert_true(rd["deckTotal"] == 0 and rd["hasNext"] is False and rd["autoNext"] is False and rd["category"] == "✍️ 직접 입력", f"minority custom meta wrong: {rd}")
+            await a1.rpc("game:action", action={"type": "choice", "choice": "A"})
+            r = await remote.rpc("game:control", action="finish")
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended", timeout=3, label="mn custom ended")
+            assert_true(hst["round"]["revealed"] is True and hst["round"]["unanimous"] is True, f"minority custom reveal wrong: {hst['round']}")
+            r = await remote.rpc("minority:next")
+            assert_true(r.get("ok") is False and r.get("setComplete") is False and "단일 문제" in r.get("message", ""), f"minority single next message wrong: {r}")
+            r = await remote.rpc("minority:reset_points")
+            assert_true(r["ok"] and r.get("minorityRoundsPlayed") == 0 and all(v == 0 for v in (r.get("minorityPoints") or {}).values()), f"minority reset points failed: {r}")
+            await remote.rpc("minority:set_auto_next", enabled=True)
+            print("   OK: 🤔 소수결 자동 OFF·수동 다음·단일 직접 입력·포인트 초기화")
+
+            # ===================================================== SHAKE
+            await remote.rpc("game:select", game="shake")
+            await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "idle", timeout=3, label="shake idle")
+            # (1) 하 · 10초 — 자유 흔들기 +1 · 디바운스
+            rr = await remote.rpc("game:start", game="shake", config={"duration": 10, "shakeDifficulty": "하"})
+            assert_true(rr["ok"], f"shake 하 start failed: {rr}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing", timeout=4, label="shake 하 playing")
+            rd = hst["round"]
+            assert_true(rd["shakeDifficulty"] == "하" and rd["duration"] == 10 and abs((rd["endsAt"] - rd["startedAt"]) - 10000) < 40, f"shake 하 meta wrong: {rd}")
+            assert_true(rd["pattern"] == [] and rd["patternTotalMs"] == 0, f"shake 하 should have no timing pattern: {rd.get('pattern')}")
+            ast = await a1.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and (s.get("round") or {}).get("key") == "shake", timeout=3, label="shake aud playing")
+            ard = ast["round"]
+            assert_true(ard.get("shakeDifficulty") == "하" and ard.get("pattern") == [] and "top" in ard, f"aud shake round wrong: {ard}")
+            assert_true("scores" not in ard and "shakes" not in ard and "players" not in ard and "players" not in ast, f"aud shake payload leaked score maps: {list(ard.keys())}")
+            r = await a1.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == 1 and r.get("score") == 1 and r.get("cue") == "free", f"shake 하 first shake wrong: {r}")
+            r = await a1.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("ignored") is True, f"shake debounce should ignore immediate repeat: {r}")
+            await asyncio.sleep(0.14)
+            r = await a1.rpc("game:action", action={"type": "shake", "source": "motion"})
+            assert_true(r["ok"] and r.get("gain") == 1 and r.get("score") == 2 and r.get("shakes") == 2, f"shake 하 second shake wrong: {r}")
+            r = await a2.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("score") == 1, f"shake a2 wrong: {r}")
+            await host.wait_state(lambda s: (s["round"].get("scores") or {}).get(cids[0]) == 2, timeout=2, label="shake scores host")
+            r = await remote.rpc("game:control", action="finish")
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "ended", timeout=3, label="shake 하 ended")
+            sw = hst["round"]["winners"]
+            assert_true(len(sw) == 2 and sw[0]["clientId"] == cids[0] and sw[0]["score"] == 2 and sw[0]["shakes"] == 2 and sw[1]["clientId"] == cids[1] and sw[1]["score"] == 1,
+                        f"shake 하 winners wrong: {sw}")
+            assert_true("폰 흔들기 종료" in hst["round"]["summary"] and "2점" in hst["round"]["summary"], f"shake summary wrong: {hst['round']['summary']}")
+            stg = {row["clientId"]: row for row in hst["round"]["standings"]}
+            assert_true(stg[cids[0]]["rank"] == 1 and "2점" in stg[cids[0]]["extra"] and "흔들기 2회" in stg[cids[0]]["extra"], f"shake standing wrong: {stg[cids[0]]}")
+            eaud = await a1.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "ended", timeout=3, label="shake aud ended")
+            assert_true((eaud.get("my") or {}).get("score") == 2 and (eaud.get("my") or {}).get("standing", {}).get("rank") == 1, f"shake aud my wrong: {eaud.get('my')}")
+
+            # (2) 중 · 15초 — GO +1 / HOLD 0 (서버 시각 기준 타이밍 큐)
+            rr = await remote.rpc("game:start", game="shake", config={"duration": 15, "shakeDifficulty": "중"})
+            assert_true(rr["ok"], f"shake 중 start failed: {rr}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and s["round"].get("shakeDifficulty") == "중", timeout=4, label="shake 중 playing")
+            rd = hst["round"]
+            assert_true(rd["duration"] == 15 and abs((rd["endsAt"] - rd["startedAt"]) - 15000) < 40, f"shake 중 duration wrong: {rd}")
+            assert_true(rd["pattern"] == [{"k": "go", "ms": 2800}, {"k": "hold", "ms": 1700}] and rd["patternTotalMs"] == 4500, f"shake 중 pattern wrong: {rd.get('pattern')} total={rd.get('patternTotalMs')}")
+            ast = await a1.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and (s.get("round") or {}).get("shakeDifficulty") == "중", timeout=3, label="shake 중 aud")
+            assert_true(ast["round"].get("pattern") == rd["pattern"] and ast["round"].get("patternTotalMs") == 4500, f"aud shake 중 pattern mismatch: {ast['round'].get('pattern')}")
+            await wait_cue(host, clock, "go")
+            await asyncio.sleep(0.03)
+            r = await a1.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == 1 and r.get("cue") == "go" and r.get("score") == 1, f"shake 중 GO shake should +1: {r}")
+            await wait_cue(host, clock, "hold", timeout=6)
+            await asyncio.sleep(0.03)
+            r = await a2.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == 0 and r.get("applied") == 0 and r.get("cue") == "hold" and r.get("score") == 0, f"shake 중 HOLD shake should 0 (no penalty): {r}")
+            await wait_cue(host, clock, "go", timeout=7)
+            await asyncio.sleep(0.03)
+            r = await a3.rpc("game:action", action={"type": "shake", "source": "motion"})
+            assert_true(r["ok"] and r.get("gain") == 1 and r.get("score") == 1, f"shake 중 second GO shake wrong: {r}")
+            r = await remote.rpc("game:control", action="finish")
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "ended", timeout=3, label="shake 중 ended")
+            sw = hst["round"]["winners"]
+            assert_true(len(sw) == 2 and {w["clientId"] for w in sw} == {cids[0], cids[2]} and all(w["score"] == 1 for w in sw), f"shake 중 winners wrong: {sw}")
+            assert_true(all(w["clientId"] != cids[1] for w in sw), "HOLD-only shaker should not be in winners")
+            print("   OK: 🥤 흔들기 하(10초 자유 +1·디바운스) · 중(15초 GO +1 / HOLD 0) 큐 동기화")
+
+            # (3) 상 · 30초 — GO +1 / FEVER +2 / FREEZE −2(0 미만 없음) / HOLD 0
+            rr = await remote.rpc("game:start", game="shake", config={"duration": 30, "shakeDifficulty": "상"})
+            assert_true(rr["ok"], f"shake 상 start failed: {rr}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and s["round"].get("shakeDifficulty") == "상", timeout=4, label="shake 상 playing")
+            rd = hst["round"]
+            kinds = [p["k"] for p in rd["pattern"]]
+            assert_true(rd["duration"] == 30 and abs((rd["endsAt"] - rd["startedAt"]) - 30000) < 40, f"shake 상 duration wrong: {rd}")
+            assert_true(set(kinds) == {"go", "fever", "freeze", "hold"} and rd["patternTotalMs"] == 10000, f"shake 상 pattern wrong: {rd.get('pattern')} total={rd.get('patternTotalMs')}")
+            await wait_cue(host, clock, "go")
+            await asyncio.sleep(0.03)
+            r = await a1.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == 1 and r.get("score") == 1, f"shake 상 GO +1 wrong: {r}")
+            await wait_cue(host, clock, "fever")
+            await asyncio.sleep(0.03)
+            r = await a2.rpc("game:action", action={"type": "shake", "source": "motion"})
+            assert_true(r["ok"] and r.get("gain") == 2 and r.get("score") == 2 and r.get("cue") == "fever", f"shake 상 FEVER +2 wrong: {r}")
+            await wait_cue(host, clock, "freeze")
+            await asyncio.sleep(0.03)
+            r = await a2.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == -2 and r.get("applied") == -2 and r.get("score") == 0 and r.get("cue") == "freeze", f"shake 상 FREEZE −2 wrong: {r}")
+            r = await a3.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == -2 and r.get("applied") == 0 and r.get("score") == 0, f"shake 상 FREEZE clamp at 0 wrong: {r}")
+            await wait_cue(host, clock, "go", timeout=8)
+            await asyncio.sleep(0.03)
+            r = await a1.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == 1 and r.get("score") == 2, f"shake 상 second GO wrong: {r}")
+            await wait_cue(host, clock, "hold", timeout=6)
+            await asyncio.sleep(0.03)
+            r = await a3.rpc("game:action", action={"type": "shake", "source": "tap"})
+            assert_true(r["ok"] and r.get("gain") == 0 and r.get("cue") == "hold" and r.get("score") == 0, f"shake 상 HOLD 0 wrong: {r}")
+            r = await remote.rpc("game:control", action="finish")
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "ended", timeout=3, label="shake 상 ended")
+            sw = hst["round"]["winners"]
+            assert_true(len(sw) == 1 and sw[0]["clientId"] == cids[0] and sw[0]["score"] == 2 and sw[0]["shakes"] == 2, f"shake 상 winner wrong: {sw}")
+            assert_true((hst["round"].get("bad") or {}).get(cids[1], 0) == 1 and (hst["round"].get("bad") or {}).get(cids[2], 0) == 1, f"shake bad counts wrong: {hst['round'].get('bad')}")
+            print("   OK: 🥤 흔들기 상(30초 스피드 타이밍 — GO +1 · 피버 +2 · 멈춰 −2/0 클램프 · HOLD 0)")
+
+            # 잘못된 난이도 → 기본 중 · 잘못된 시간은 5~180초로 보정
+            rr = await remote.rpc("game:start", game="shake", config={"duration": 1, "shakeDifficulty": "아무값"})
+            assert_true(rr["ok"], f"shake default test start failed: {rr}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and s["round"].get("shakeDifficulty") == "중", timeout=4, label="shake default playing")
+            assert_true(hst["round"]["duration"] == 5, f"shake duration should clamp to 5: {hst['round'].get('duration')}")
+            await remote.rpc("game:control", action="finish")
+            await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "ended", timeout=3, label="shake default ended")
+            print("   OK: 🥤 흔들기 기본값(난이도 중 · 시간 5~180 보정)")
+
+            # 시연 참가자 두 게임 자동 플레이 (별도 서버: 카운트다운 400ms · 자동 넘김 200ms)
+            rr = await remote.rpc("demo:set", enabled=True)
+            assert_true(rr["ok"] and rr.get("demoEnabled"), f"ng demo on failed: {rr}")
+            await host.wait_state(lambda s: s["demoEnabled"] and sum(1 for p in s["players"] if p.get("demo")) == 6, timeout=4, label="ng demo 6")
+            rr = await remote.rpc("minority:reset_points")
+            assert_true(rr["ok"], rr)
+            demo_deck = [{"q": "시연1: 한식 vs 양식", "a": "한식", "b": "양식"}, {"q": "시연2: 산 vs 바다", "a": "산", "b": "바다"}]
+            rr = await remote.rpc("game:start", game="minority", config={"question": demo_deck[0]["q"], "a": demo_deck[0]["a"], "b": demo_deck[0]["b"],
+                                                                        "category": "시연", "deckPos": 1, "deckTotal": 2, "deck": demo_deck, "duration": 3})
+            assert_true(rr["ok"], f"ng demo minority start failed: {rr}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 1, timeout=10, label="ng demo mn Q1 auto")
+            assert_true(hst["round"]["answeredCount"] == 6 and sum(hst["round"]["counts"].values()) == 6, f"ng demo mn Q1 bots did not choose: {hst['round'].get('answeredCount')} {hst['round'].get('counts')}")
+            assert_true(any(v > 0 for k, v in (hst.get("minorityPoints") or {}).items() if str(k).startswith("demo-")), f"ng demo mn Q1 no bot points: {hst.get('minorityPoints')}")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "playing" and s["round"].get("deckPos") == 2, timeout=4, label="ng demo mn Q2 auto")
+            hst = await host.wait_state(lambda s: s["activeGame"] == "minority" and s["phase"] == "ended" and s["round"].get("deckPos") == 2, timeout=10, label="ng demo mn Q2 ended")
+            assert_true(hst["round"].get("setComplete") is True, f"ng demo mn should complete 2-question set: {hst['round'].get('setComplete')}")
+            rr = await remote.rpc("game:start", game="shake", config={"duration": 10, "shakeDifficulty": "중"})
+            assert_true(rr["ok"], f"ng demo shake start failed: {rr}")
+            await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "playing" and max((s["round"].get("scores") or {}).values(), default=0) >= 2, timeout=8, label="ng demo shake scores")
+            r = await remote.rpc("game:control", action="finish")
+            assert_true(r["ok"], r)
+            hst = await host.wait_state(lambda s: s["activeGame"] == "shake" and s["phase"] == "ended", timeout=3, label="ng demo shake ended")
+            sw = hst["round"]["winners"]
+            assert_true(len(sw) >= 1 and all(str(w["clientId"]).startswith("demo-") for w in sw), f"ng demo shake winners should be demo bots: {sw}")
+            assert_true([w["score"] for w in sw] == sorted([w["score"] for w in sw], reverse=True), f"ng demo shake order wrong: {sw}")
+            await remote.rpc("demo:set", enabled=False)
+            await host.wait_state(lambda s: not s["demoEnabled"], timeout=3, label="ng demo off")
+            print("   OK: 🤖 시연 참가자 6명 — 소수결 2문제 자동 완주 · 폰 흔들기 자동 점수/정렬")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=6)
+        except Exception:
+            proc.kill()
+        if proc.stdout:
+            try:
+                log2 = proc.stdout.read()
+            except Exception:
+                log2 = ""
+            if log2 and ("Traceback" in log2 or "ERROR" in log2):
+                print("--- new games server log tail ---\n" + log2[-4000:])
+
+
 async def main():
     part = E2E_PART or "all"
     if part in ("all", "main"):
@@ -1698,6 +2118,8 @@ async def main():
                 print("--- server log tail ---\n" + log[-5000:])
     if part in ("all", "chosung_auto"):
         await run_chosung_auto_tests()
+    if part in ("all", "new_games"):
+        await run_new_games_tests()
     print("\n🎉 ALL E2E TESTS PASSED")
 
 

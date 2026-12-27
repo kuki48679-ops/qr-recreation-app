@@ -76,6 +76,19 @@ def host_pick_game(host, key):
     host.wait_for_function("document.body.classList.contains('settings-open')", timeout=2500)
 
 
+def host_stage_fit(page, sel):
+    """무대(.stage-wrap) 안에 sel 블록과 자식들이 잘리지 않고 들어오는지 확인"""
+    return page.evaluate("""(sel) => {
+      const stage = document.querySelector('.stage-wrap'); const sr = stage.getBoundingClientRect();
+      const root = document.querySelector(sel);
+      if (!root) return null;
+      const r = root.getBoundingClientRect();
+      const out = [];
+      root.querySelectorAll('*').forEach(e => { const q = e.getBoundingClientRect(); if (q.width > 0 && q.height > 0 && (q.top < sr.top - 1 || q.bottom > sr.bottom + 1 || q.left < sr.left - 1 || q.right > sr.right + 1)) out.push((e.id || e.className || e.tagName) + ':' + Math.round(q.top) + '-' + Math.round(q.bottom)); });
+      return { inside: r.top >= sr.top - 1 && r.bottom <= sr.bottom + 1 && r.left >= sr.left - 1 && r.right <= sr.right + 1, out: out.slice(0, 8), sh: root.scrollHeight, ch: root.clientHeight };
+    }""", sel)
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +237,7 @@ def main():
             # 1. Host loads — 클린 무대 레이아웃 + 🎮 게임 선택 모달 + ⚙️ 설정 드로어
             host.goto(BASE + "/host", wait_until="load")
             host.wait_for_selector("#hostControlBar")
-            host.wait_for_function("document.querySelector('#btnGameSelect').textContent.includes('게임 선택') && document.querySelector('#btnGameSelect').textContent.includes('13종')", timeout=3000)
+            host.wait_for_function("document.querySelector('#btnGameSelect').textContent.includes('게임 선택') && document.querySelector('#btnGameSelect').textContent.includes('15종')", timeout=3000)
             assert host.locator("#sidebar").is_hidden(), "host sidebar should be hidden by default (clean stage)"
             stage_box = host.locator(".stage-wrap").bounding_box()
             assert stage_box and stage_box["width"] >= 1440 - 60, f"stage should fill viewport width: {stage_box}"
@@ -233,11 +246,11 @@ def main():
             # 🎮 전체 게임 선택 모달
             host.click("#btnGameSelect")
             host.wait_for_selector("#gameSelectModal:not(.hidden)", timeout=2500)
-            assert host.locator("#gameSelectModal .game-card").count() == 13, "game select modal should list 13 games"
+            assert host.locator("#gameSelectModal .game-card").count() == 15, "game select modal should list 15 games"
             assert "전체 게임 선택" in host.locator("#gameSelectModal .modal-head").inner_text()
-            assert host.locator("#gameSelectModal .game-card .gc-desc").count() == 13, "each game card should show a description"
+            assert host.locator("#gameSelectModal .game-card .gc-desc").count() == 15, "each game card should show a description"
             assert all(len(t.strip()) > 0 for t in host.locator("#gameSelectModal .game-card .gc-desc").all_inner_texts()), "empty description in game modal"
-            assert host.locator("#gameSelectModal .game-card .gc-ico").count() == 13
+            assert host.locator("#gameSelectModal .game-card .gc-ico").count() == 15
             host.screenshot(path=str(SHOTS / "host-game-select-modal.png"))
             # 모달에서 게임 선택 → 모달 닫힘 + ⚙️ 설정 드로어 열림
             host.click('#gameSelectModal .game-card[data-game="balloon"]')
@@ -260,7 +273,7 @@ def main():
             assert arcade_host and arcade_host["count"] >= 32 and arcade_host["pe"] == "none" and arcade_host["z"] == "0" and arcade_host["pos"] == "fixed", f"host arcade backdrop wrong: {arcade_host}"
             assert "INSERT COIN" in arcade_host["ticker"] and "PRESS START" in arcade_host["ticker"], f"host marquee missing: {arcade_host}"
             assert host.evaluate("document.querySelectorAll('.stage-wrap .arcade-bg-stage .ab-emoji').length") >= 16, "host stage arcade emoji layer missing"
-            print("OK host loaded: clean stage (sidebar hidden) + 🎮 게임 선택 modal (13 games + descriptions) + ⚙️ 설정 드로어, arcade backdrop")
+            print("OK host loaded: clean stage (sidebar hidden) + 🎮 게임 선택 modal (15 games + descriptions) + ⚙️ 설정 드로어, arcade backdrop")
 
             # 2. Remote PIN login
             remote.goto(BASE + "/remote", wait_until="load")
@@ -269,7 +282,7 @@ def main():
             remote.click("#pinForm button[type=submit]")
             remote.wait_for_selector("#remoteShell", state="visible", timeout=5000)
             remote.wait_for_selector(".remote-game-btn")
-            assert remote.locator(".remote-game-btn").count() == 13, "remote should list 13 games"
+            assert remote.locator(".remote-game-btn").count() == 15, "remote should list 15 games"
             assert remote.locator("#rmLeaderboard").count() == 0 and remote.locator("#rmResetScores").count() == 0, "remote cumulative leaderboard/score reset should be removed"
             remote_body = remote.locator("body").inner_text()
             assert "전체 누적 순위" not in remote_body and "점수 초기화" not in remote_body, "remote still shows cumulative score UI"
@@ -277,7 +290,7 @@ def main():
             assert remote.locator("#rmParticipantsSection").count() == 1 and "전체 참가자 명단" in remote.locator("#rmParticipantsSection").inner_text()
             assert remote.locator("#rmMiniStageSection").is_hidden(), "remote 📺 라이브 플레잉 화면 should be hidden before a game starts"
             assert remote.evaluate("document.querySelectorAll('#arcadeBg .ab-emoji').length") >= 32, "remote arcade backdrop missing"
-            print("OK remote PIN login + 13 games, participant roster section, mini stage hidden, arcade backdrop")
+            print("OK remote PIN login + 15 games, participant roster section, mini stage hidden, arcade backdrop")
 
             # 3. Demo mode ON via remote
             remote.click("#rmTDemo")
@@ -1537,6 +1550,232 @@ def main():
             assert "내 등수" in dec_rank_text and "등" in dec_rank_text and "명" in dec_rank_text and "dB" in dec_rank_text, f"decibel own rank card wrong: {dec_rank_text}"
             aud.screenshot(path=str(SHOTS / "audience-decibel-result.png"))
             print("OK decibel battle: 10/15/20 presets, audience fallback tap, Top 5 on host + remote round result 1~5등 (no points/당첨 badge), remote mini stage sound bars, own rank card")
+
+            # 9b. 🎤 시작 전 허용 안내 강화 — 데시벨(idle) 마이크 가이드 (host·join) + 📱 흔들기 센서 가이드 (host·join)
+            remote.click('.remote-game-btn[data-game="decibel"]')
+            host.wait_for_selector("#hostDecibelIdleGuide", state="visible", timeout=3000)
+            aud.wait_for_selector("#audMicGuide.mic-guide-hero", state="visible", timeout=3000)
+            host.wait_for_function("document.querySelector('#hostDecibelIdleGuide').textContent.includes('시작 전 마이크 허용 방법')", timeout=2500)
+            dec_host_guide = host.locator("#hostDecibelIdleGuide").inner_text()
+            for kw in ["시작 전 마이크 허용 방법", "다른 브라우저로 열기", "마이크 허용하기", "허용", "아이폰 Safari", "안드로이드 Chrome", "소리 크기(dB)만 측정", "버튼으로 소리치기"]:
+                assert kw in dec_host_guide, f"host decibel idle guide missing '{kw}': {dec_host_guide}"
+            host.set_viewport_size({"width": 1280, "height": 720}); host.wait_for_timeout(280)
+            ffit = host_stage_fit(host, "#hostDecibelIdleGuide")
+            assert ffit and ffit["inside"] and not ffit["out"], f"host decibel idle guide clipped at 1280x720: {ffit}"
+            host.screenshot(path=str(SHOTS / "host-decibel-idle-guide.png"))
+            host.set_viewport_size({"width": 1280, "height": 600}); host.wait_for_timeout(280)
+            ffit = host_stage_fit(host, "#hostDecibelIdleGuide")
+            assert ffit and ffit["inside"] and not ffit["out"], f"host decibel idle guide clipped at 1280x600: {ffit}"
+            host.set_viewport_size({"width": 1440, "height": 900}); host.wait_for_timeout(220)
+            aud.wait_for_function("document.querySelector('#audMicGuide .mg-title').textContent.includes('시작 전 마이크 허용 방법')", timeout=2500)
+            aud_dec_guide = aud.locator("#audMicGuide").inner_text()
+            for kw in ["시작 전 마이크 허용 방법", "마이크 미연결", "마이크 허용하기", "허용", "아이폰(Safari)", "안드로이드(Chrome)", "카톡", "다른 브라우저로 열기", "저장·녹음하지 않아요", "버튼으로 소리치기"]:
+                assert kw in aud_dec_guide, f"audience decibel idle guide missing '{kw}': {aud_dec_guide}"
+            assert aud.locator("#btnMicAllowIdle").is_visible() and "마이크 허용하기" in aud.locator("#btnMicAllowIdle").inner_text()
+            agfit = aud.evaluate("""() => { const g = document.getElementById('audMicGuide'); const r = g.getBoundingClientRect(); return { left: r.left, right: r.right, sw: document.documentElement.scrollWidth, vw: innerWidth }; }""")
+            assert agfit["left"] >= -0.5 and agfit["right"] <= agfit["vw"] + 0.5 and agfit["sw"] <= agfit["vw"], f"audience decibel idle guide overflow: {agfit}"
+            aud.screenshot(path=str(SHOTS / "audience-decibel-idle-guide-390.png"))
+            print("OK 🎤 데시벨 시작 전 마이크 허용 안내 — /host 큰 안내판(1280×720·600 무잘림) + /join hero 카드(미연결 상태·큰 허용 버튼)")
+
+            # 9c. 📱 폰 흔들기 — 시작 전 센서 허용 안내(host·join) → 허용 → 중 타이밍 플레이 → 상 큐 확인
+            remote.click('.remote-game-btn[data-game="shake"]')
+            host.wait_for_selector("#hostShakeIdleGuide", state="visible", timeout=3000)
+            aud.wait_for_selector("#audShakeGuide.mic-guide-hero", state="visible", timeout=3000)
+            host.wait_for_function("document.querySelector('#hostShakeIdleGuide').textContent.includes('시작 전 흔들기 센서 켜기')", timeout=2500)
+            sh_host_guide = host.locator("#hostShakeIdleGuide").inner_text()
+            for kw in ["시작 전 흔들기 센서 켜기", "흔들기 센서 허용하기", "아이폰(Safari)", "동작 및 방향 접근 허용", "카톡", "다른 브라우저로 열기", "🥤 흔들기!", "저장하지 않아요"]:
+                assert kw in sh_host_guide, f"host shake idle guide missing '{kw}': {sh_host_guide}"
+            host.set_viewport_size({"width": 1280, "height": 720}); host.wait_for_timeout(280)
+            ffit = host_stage_fit(host, "#hostShakeIdleGuide")
+            assert ffit and ffit["inside"] and not ffit["out"], f"host shake idle guide clipped at 1280x720: {ffit}"
+            host.screenshot(path=str(SHOTS / "host-shake-idle-guide.png"))
+            host.set_viewport_size({"width": 1280, "height": 600}); host.wait_for_timeout(280)
+            ffit = host_stage_fit(host, "#hostShakeIdleGuide")
+            assert ffit and ffit["inside"] and not ffit["out"], f"host shake idle guide clipped at 1280x600: {ffit}"
+            host.set_viewport_size({"width": 1440, "height": 900}); host.wait_for_timeout(220)
+            aud_sh_guide = aud.locator("#audShakeGuide").inner_text()
+            for kw in ["흔들기 센서 허용 방법", "흔들기 센서 허용하기", "아이폰(Safari)", "동작 및 방향 접근 허용", "안드로이드(Chrome)", "권한", "카톡", "다른 브라우저로 열기", "저장하지 않아요", "🥤 흔들기!"]:
+                assert kw in aud_sh_guide, f"audience shake idle guide missing '{kw}': {aud_sh_guide}"
+            assert "센서 미연결" in aud.locator("#shakeStatusText").inner_text(), aud.locator("#shakeStatusText").inner_text()
+            agfit = aud.evaluate("""() => { const g = document.getElementById('audShakeGuide'); const r = g.getBoundingClientRect(); return { left: r.left, right: r.right, sw: document.documentElement.scrollWidth, vw: innerWidth }; }""")
+            assert agfit["left"] >= -0.5 and agfit["right"] <= agfit["vw"] + 0.5 and agfit["sw"] <= agfit["vw"], f"audience shake idle guide overflow: {agfit}"
+            aud.screenshot(path=str(SHOTS / "audience-shake-idle-guide-390.png"))
+            # 센서 허용 버튼 → 즉시 ✅ 센서 준비 완료 + 안내 카드 유지(단계 접힘)
+            aud.locator("#btnShakeAllow").tap()
+            aud.wait_for_function("document.querySelector('#shakeStatusText').textContent.includes('센서 준비 완료')", timeout=2500)
+            assert aud.evaluate("document.getElementById('audShakeGuide').classList.contains('mic-granted') && document.getElementById('audShakeGuide').classList.contains('mic-guide-hero')"), "shake guide should stay visible (granted state) after permission"
+            assert aud.locator("#shakeSensorTest").is_visible(), "shake sensor test bounce area should show after granting"
+            print("OK 📱 흔들기 센서 허용 안내 — /host 큰 안내판(1280×720·600 무잘림) + /join hero 카드(허용 버튼 → 즉시 센서 준비 완료)")
+
+            # 리모컨 흔들기 설정: 10/15/30초 프리셋 + 난이도 하/중/상
+            assert remote.locator("#rmShakeDurPresets .preset-chip").all_inner_texts() == ["10초", "15초", "30초"], remote.locator("#rmShakeDurPresets").inner_text()
+            diff_chips = remote.locator("#rmShakeDiffRow .preset-chip").all_inner_texts()
+            assert len(diff_chips) == 3 and any("하" in t for t in diff_chips) and any("중" in t for t in diff_chips) and any("상" in t for t in diff_chips), f"remote shake difficulty chips wrong: {diff_chips}"
+            assert "타이밍 흔들기" in remote.locator("#rmShakeDiffLabel").inner_text() and remote.locator("#rmShakeDurLabel").inner_text() == "15초"
+            remote.click('#rmShakeDurPresets .preset-chip[data-sec="30"]')
+            assert remote.locator("#rmShakeDurLabel").inner_text() == "30초" and remote.locator("#rmShakeDurCustom").input_value() == "30"
+            remote.click('#rmShakeDurPresets .preset-chip[data-sec="15"]')
+            assert remote.locator("#rmShakeDurLabel").inner_text() == "15초"
+            remote.click('#rmShakeDurPresets .preset-chip[data-sec="30"]')
+            assert remote.locator("#rmShakeDurLabel").inner_text() == "30초"
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            remote.wait_for_selector("#rmMiniStage .rms-countdown", timeout=2000)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            aud.wait_for_selector("#btnShakeTap", timeout=3000)
+            aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
+            # 🟢 GO 큐: 무대·폰·리모컨 미니 무대가 같은 박자 (GO 박자 초반을 기다려 점수 탭까지 여유 확보)
+            host.wait_for_function("""() => { const h = document.getElementById('gsShakeHero'); const f = document.getElementById('gsShakeBeatFill'); if (!h || h.dataset.cue !== 'go' || !f) return false; return parseFloat(f.style.width || '0') < 15; }""", timeout=5500)
+            assert "지금 흔들어" in host.locator("#gsShakeCue").inner_text(), host.locator("#gsShakeCue").inner_text()
+            aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'go'", timeout=1500)
+            assert "지금 흔들어" in aud.locator("#audShakeCue").inner_text(), aud.locator("#audShakeCue").inner_text()
+            remote.wait_for_function("document.getElementById('rmsShakeCue')?.dataset.cue === 'go'", timeout=1500)
+            assert "흔들어" in remote.locator("#rmsShakeCueTxt").inner_text()
+            host.wait_for_timeout(180)
+            host.screenshot(path=str(SHOTS / "host-shake-playing-mid.png"))
+            aud.screenshot(path=str(SHOTS / "audience-shake-playing-390.png"))
+            # GO 중 터치 폴백 버튼으로 점수 획득
+            for _ in range(4):
+                aud.locator("#btnShakeTap").tap()
+                time.sleep(0.13)
+            aud.wait_for_function("parseInt(document.getElementById('audShakeScore')?.textContent || '0', 10) >= 2", timeout=2500)
+            aud.wait_for_timeout(420)  # 마지막 탭 응답까지 반영 대기
+            go_score = int(aud.locator("#audShakeScore").inner_text())
+            assert go_score >= 2, f"GO shake score too low: {go_score}"
+            host.wait_for_function("""() => { const rows = Array.from(document.querySelectorAll('.shake-row')); const me = rows.find(r => r.textContent.includes('UI테스터')); return me && parseInt(me.querySelector('.srv')?.textContent || '0', 10) >= 2; }""", timeout=3000)
+            # 🟡 HOLD 큐: 흔들어도 0점 (점수 변화 없음) — HOLD 박자 초반을 기다려 탭이 HOLD 안에 들어오게
+            host.wait_for_function("""() => { const h = document.getElementById('gsShakeHero'); const f = document.getElementById('gsShakeBeatFill'); if (!h || h.dataset.cue !== 'hold' || !f) return false; return parseFloat(f.style.width || '0') < 25; }""", timeout=6000)
+            aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'hold'", timeout=1500)
+            hold_txt = aud.locator("#audShakeCue").inner_text()
+            assert "잠깐 멈춰" in hold_txt or "잠깐" in hold_txt or "지금은 0" in hold_txt, f"aud HOLD cue text wrong: {hold_txt}"
+            aud.locator("#btnShakeTap").tap()
+            aud.wait_for_timeout(320)
+            assert int(aud.locator("#audShakeScore").inner_text()) == go_score, "HOLD shake must not change score: before=%s after=%s cue=%s" % (go_score, aud.locator("#audShakeScore").inner_text(), aud.evaluate("document.getElementById('audShakeCueBox')?.dataset.cue"))
+            assert "잠깐" in aud.locator("#audShakeFeedback").inner_text(), aud.locator("#audShakeFeedback").inner_text()
+            assert host.evaluate("(() => { const r = document.querySelector('.shake-rows'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake rows overflow board at 1440x900"
+            host.set_viewport_size({"width": 1280, "height": 720}); host.wait_for_timeout(250)
+            ffit = host_stage_fit(host, ".game-stage[data-game='shake'] .gs-body")
+            assert ffit and not ffit["out"], f"host shake stage clipped at 1280x720: {ffit}"
+            assert host.evaluate("(() => { const r = document.querySelector('.shake-rows'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake rows overflow board at 1280x720"
+            host.set_viewport_size({"width": 1280, "height": 600}); host.wait_for_timeout(250)
+            ffit = host_stage_fit(host, ".game-stage[data-game='shake'] .gs-body")
+            assert ffit and not ffit["out"], f"host shake stage clipped at 1280x600: {ffit}"
+            assert host.evaluate("(() => { const r = document.querySelector('.shake-rows'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake rows overflow board at 1280x600"
+            host.set_viewport_size({"width": 1440, "height": 900}); host.wait_for_timeout(200)
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended[data-game='shake']", timeout=4000)
+            host.wait_for_function("document.querySelectorAll('.winners-strip .winner-pill').length >= 1", timeout=3000)
+            ws_txt = host.locator(".winners-strip").inner_text()
+            assert "점" in ws_txt and "흔들기" in ws_txt, f"shake winners strip should show score & shakes: {ws_txt}"
+            aud.wait_for_selector("#audMyRank", timeout=3000)
+            sh_rank = aud.locator("#audMyRank").inner_text()
+            assert "내 등수" in sh_rank and "명" in sh_rank and "점" in sh_rank, f"shake own rank card wrong: {sh_rank}"
+            # 난이도 상 — 빠른 스피드 타이밍(GO/FEVER/FREEZE) 큐가 무대·폰에 동기화
+            remote.click('#rmShakeDiffRow .preset-chip[data-diff="상"]')
+            remote.wait_for_function("document.querySelector('#rmShakeDiffLabel').textContent.includes('스피드')", timeout=2000)
+            remote.click('#rmShakeDurPresets .preset-chip[data-sec="10"]')
+            assert remote.locator("#rmShakeDurLabel").inner_text() == "10초"
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            aud.wait_for_selector("#btnShakeTap", timeout=3000)
+            host.wait_for_function("document.getElementById('gsShakeHero')?.dataset.cue === 'fever'", timeout=5000)
+            aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'fever'", timeout=1200)
+            ht = host.locator("#gsShakeCue").inner_text()
+            at = aud.locator("#audShakeCue").inner_text()
+            assert "피버" in ht and "피버" in at, f"상 피버 cue text mismatch host={ht} aud={at}"
+            host.screenshot(path=str(SHOTS / "host-shake-speed-cue.png"))
+            host.wait_for_function("document.getElementById('gsShakeHero')?.dataset.cue === 'freeze'", timeout=2600)
+            aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'freeze'", timeout=1200)
+            ht = host.locator("#gsShakeCue").inner_text()
+            at = aud.locator("#audShakeCue").inner_text()
+            assert "멈춰" in ht and "멈춰" in at, f"상 멈춰 cue text mismatch host={ht} aud={at}"
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended[data-game='shake']", timeout=4000)
+            print("OK 🥤 폰 흔들기 — 10/15/30초 프리셋 · 하/중/상 · GO/HOLD/FEVER/FREEZE 큐가 무대·폰·리모컨 동기화 · 터치 폴백 점수/결과")
+
+            # 9d. 🤔 소수결 눈치게임 — 설정(카테고리·5/7/10문제·직접 입력) · 폰 A/B 선택 변경 · 공개 → 소수파 승리 · ⏭ 강제 넘김
+            remote.click('.remote-game-btn[data-game="minority"]')
+            host_settings_open(host)
+            host.wait_for_function("document.querySelector('#configPanel').textContent.includes('소수결 질문 카테고리')", timeout=3000)
+            assert host.locator("#mnTotalRow .mn-total-pill").all_inner_texts() == ["5문제", "7문제", "10문제"], host.locator("#mnTotalRow").inner_text()
+            assert host.locator("#mnTotalRow .mn-total-pill.active").inner_text() == "7문제"
+            assert host.locator("#mnCatRow .mn-cat-pill").count() == 7, host.locator("#mnCatRow .mn-cat-pill").count()
+            assert host.locator("#mnDeckPills .ox-q-pill").count() == 7
+            assert host.locator("#mnDurPresets .preset-chip").all_inner_texts() == ["5초", "10초", "15초"] and host.locator("#mnDurPresets .preset-chip.active").inner_text() == "10초"
+            assert "소수결 포인트 순위" in host.locator("#minorityPointsBox").inner_text() and "ON" in host.locator("#minorityAutoNextBtn").inner_text()
+            host.click('#mnTotalRow .mn-total-pill[data-mn-total="5"]'); host.wait_for_function("document.querySelectorAll('#mnDeckPills .ox-q-pill').length === 5", timeout=2500)
+            host.click('#mnTotalRow .mn-total-pill[data-mn-total="10"]'); host.wait_for_function("document.querySelectorAll('#mnDeckPills .ox-q-pill').length === 10", timeout=2500)
+            host.click('#mnCatRow [data-mn-cat="food"]'); host.wait_for_function("document.querySelector('#mnDeckPills .ox-deck-info, .mn-deck-box .ox-deck-info')?.textContent.includes('음식')", timeout=2500)
+            host.click('#mnCatRow [data-mn-cat="__custom__"]'); host.wait_for_selector("#mnQuestion", state="visible", timeout=2500)
+            host.fill("#mnQuestion", "테스트: 산 vs 바다"); host.fill("#mnA", "산"); host.fill("#mnB", "바다")
+            host.click('#mnCatRow [data-mn-cat="all"]')
+            host.wait_for_function("document.querySelectorAll('#mnDeckPills .ox-q-pill').length === 10", timeout=2500)
+            host.click('#mnTotalRow .mn-total-pill[data-mn-total="7"]'); host.wait_for_function("document.querySelectorAll('#mnDeckPills .ox-q-pill').length === 7", timeout=2500)
+            host_settings_close(host)
+            assert remote.locator("#rmMnTotalRow .mn-total-pill").count() == 3 and remote.locator("#rmMinorityPointsBox").count() == 1
+            remote.click("#rmStart")
+            host.wait_for_selector("#countdownOverlay", state="visible", timeout=2500)
+            host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
+            host.wait_for_selector(".game-stage[data-game='minority'] .mn-side", timeout=3000)
+            aud.wait_for_selector("#btnMnA", timeout=3000)
+            aud.wait_for_selector("#btnMnB", timeout=3000)
+            assert host.locator(".game-stage[data-game='minority'] .mn-side").count() == 2
+            assert host.locator(".mn-question").inner_text().strip() != ""
+            assert all("비밀" in t for t in host.locator(".mn-side .mn-cnt").all_inner_texts()), f"counts should stay hidden before reveal: {host.locator('.mn-side .mn-cnt').all_inner_texts()}"
+            assert "비밀" in host.locator(".mn-verdict").inner_text() or "선택 완료" in host.locator(".mn-verdict").inner_text(), host.locator(".mn-verdict").inner_text()
+            remote.wait_for_selector("#rmMiniStage .rms-mn-q", timeout=2500)
+            assert remote.locator("#rmMiniStage .rms-mn-side").count() == 2 and "🤫" in remote.locator("#rmMiniStage").inner_text()
+            aud.wait_for_function("document.getElementById('audMinorityQuestion')?.textContent.trim().length > 0", timeout=2500)
+            afit = aud.evaluate("""() => { const c = document.getElementById('controller'); const a = document.getElementById('btnMnA').getBoundingClientRect(); const b = document.getElementById('btnMnB').getBoundingClientRect(); const q = document.getElementById('audMinorityQuestion').getBoundingClientRect(); return { sh: c.scrollHeight, ch: c.clientHeight, aTop: a.top, aBottom: a.bottom, bBottom: b.bottom, btnH: a.height, qTop: q.top, vh: innerHeight, sw: document.documentElement.scrollWidth, vw: innerWidth }; }""")
+            assert afit["sh"] <= afit["ch"] + 2 and afit["bBottom"] <= afit["vh"] and afit["aBottom"] <= afit["vh"] and afit["btnH"] >= 120, f"audience minority should fit 390×844 without scrolling: {afit}"
+            assert afit["sw"] <= afit["vw"] and afit["qTop"] >= 0, f"audience minority layout overflow: {afit}"
+            host.wait_for_timeout(1300)
+            host.screenshot(path=str(SHOTS / "host-minority-playing.png"))
+            aud.screenshot(path=str(SHOTS / "audience-minority-390.png"))
+            # 선택 자유 변경: A → B
+            aud.locator("#btnMnA").tap()
+            aud.wait_for_function("document.getElementById('btnMnA').classList.contains('selected') && document.getElementById('audMinorityMsg').textContent.includes('내 선택: A')", timeout=2500)
+            aud.locator("#btnMnB").tap()
+            aud.wait_for_function("document.getElementById('btnMnB').classList.contains('selected') && !document.getElementById('btnMnA').classList.contains('selected') && document.getElementById('audMinorityMsg').textContent.includes('내 선택: B')", timeout=2500)
+            # /host 1280×600·720 클리핑 확인
+            host.set_viewport_size({"width": 1280, "height": 720}); host.wait_for_timeout(250)
+            ffit = host_stage_fit(host, ".mn-center")
+            assert ffit and not ffit["out"] and ffit["sh"] <= ffit["ch"] + 2, f"host minority stage clipped at 1280x720: {ffit}"
+            host.set_viewport_size({"width": 1280, "height": 600}); host.wait_for_timeout(250)
+            ffit = host_stage_fit(host, ".mn-center")
+            assert ffit and not ffit["out"] and ffit["sh"] <= ffit["ch"] + 2, f"host minority stage clipped at 1280x600: {ffit}"
+            host.set_viewport_size({"width": 1440, "height": 900}); host.wait_for_timeout(200)
+            # 공개 → 데모 봇 A 4명 vs (B 2명 + UI테스터 B) 3명 → 소수파 B 승리 +100P
+            host.wait_for_function("document.querySelector('.mn-verdict.wait')?.textContent.includes('7명')", timeout=4000)
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended[data-game='minority']", timeout=4000)
+            host.wait_for_selector(".mn-verdict.win", timeout=3000)
+            verdict = host.locator(".mn-verdict.win").inner_text()
+            assert "소수파 B 승리" in verdict and "3명" in verdict and "+100P" in verdict, f"host minority verdict wrong: {verdict}"
+            assert host.locator(".mn-side.a .mn-cnt").inner_text().strip() == "4명" and host.locator(".mn-side.b .mn-cnt").inner_text().strip() == "3명", f"host minority counts wrong: {host.locator('.mn-side .mn-cnt').all_inner_texts()}"
+            assert host.locator(".mn-side.b.win").count() == 1 and host.locator(".mn-side.a.win").count() == 0
+            board_txt = host.locator("#gsMinorityRankBoard").inner_text()
+            assert "UI테스터" in board_txt and "+100P" in board_txt and "100" in board_txt, f"host minority rank board wrong: {board_txt}"
+            host.wait_for_selector(".gs-autonext-banner", timeout=2500)
+            assert host.locator("#btnForceNext").is_visible() and "(2/7)" in host.locator("#btnForceNext").inner_text(), host.locator("#btnForceNext").inner_text()
+            host.screenshot(path=str(SHOTS / "host-minority-ended.png"))
+            aud.wait_for_selector("#audMyRank", timeout=3000)
+            mn_rank = aud.locator("#audMyRank").inner_text()
+            assert "소수파 B 선택" in mn_rank and "+100 P" in mn_rank and "내 소수결 포인트" in mn_rank, f"audience minority own rank wrong: {mn_rank}"
+            assert "소수파 B 승리" in aud.locator(".aud-result-card").inner_text() and aud.locator(".aud-ox-autonext-box").is_visible()
+            aud.screenshot(path=str(SHOTS / "audience-minority-ended-390.png"))
+            # ⏭ 강제 넘김 (ended·자동 넘김 대기 중): 즉시 2/7 시작 (카운트다운 생략)
+            host.click("#btnForceNext")
+            host.wait_for_function("document.querySelector('.game-stage[data-game=\"minority\"] .ox-deck-badge')?.textContent.includes('2/7') && !!document.querySelector('.game-stage[data-game=\"minority\"]:not(.gs-ended)')", timeout=3000)
+            assert host.locator("#countdownOverlay").is_hidden(), "minority force next should skip countdown"
+            aud.wait_for_function("document.getElementById('btnMnA') && !document.getElementById('btnMnA').classList.contains('selected') && document.getElementById('audMinorityMsg')?.textContent.includes('A 또는 B를 고르세요')", timeout=3000)
+            remote.wait_for_function("document.querySelector('#rmMiniStage .rms-mn-q')?.textContent.trim().length > 0", timeout=2500)
+            print("OK 🤔 소수결 눈치게임 — 카테고리·5/7/10문제·직접 입력 · A/B 선택 변경 · 소수파 B(+100P) 공개 · ⏭ 다음 문제(2/7) 즉시 시작")
+            remote.click("#rmStop")
+            host.wait_for_selector(".game-stage.gs-ended[data-game='minority']", timeout=4000)
+            remote.click("#rmDeselect")
+            host.wait_for_selector(".stage-waiting", state="visible", timeout=3000)
 
             # 10. Host header / remote stage toggles sync
             host.click("#btnStageOnly")

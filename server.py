@@ -93,8 +93,28 @@ GAMES = [
     {"key": "snowball", "icon": "❄️", "name": "눈싸움", "tag": "타이밍", "desc": "꾹 눌러 충전하고 발사! 움직이는 골든존에 맞히면 슈퍼 눈덩이!", "color": "#a5f3fc"},
     {"key": "bowling", "icon": "🎳", "name": "볼링", "tag": "스와이프", "desc": "3프레임 스와이프/터치 볼링으로 핀을 무너뜨려라!", "color": "#fdba74"},
     {"key": "decibel", "icon": "📢", "name": "데시벨 배틀", "tag": "소리", "desc": "마이크로 가장 큰 소리를 내어 최고 데시벨 Top 5에 도전!", "color": "#e879f9"},
+    {"key": "minority", "icon": "🤔", "name": "소수결 눈치게임", "tag": "눈치", "desc": "A vs B 두 선택 중 소수가 고른 쪽이 승리! 5·7·10문제 세트, 소수파 +100P · 동점 전원 +50P!", "color": "#c084fc"},
+    {"key": "shake", "icon": "🥤", "name": "폰 흔들기 배틀", "tag": "흔들기", "desc": "폰을 흔들어 점수를 쌓아라! 10·15·30초 · 난이도 하(자유 흔들기)·중(타이밍)·상(스피드 타이밍+피버)!", "color": "#34d399"},
 ]
 GAME_MAP = {g["key"]: g for g in GAMES}
+MINORITY_DEFAULT_DURATION = 10
+MINORITY_POINT_MINORITY = 100
+MINORITY_POINT_TIE = 50
+MINORITY_SET_SIZES = (5, 7, 10)
+SHAKE_DIFFICULTIES = ("하", "중", "상")
+SHAKE_DEFAULT_DIFFICULTY = "중"
+SHAKE_DEFAULT_DURATION = 15
+SHAKE_DURATION_PRESETS = (10, 15, 30)
+SHAKE_DEBOUNCE_MS = 110
+# 폰 흔들기 타이밍 패턴 — started_at 기준으로 반복되는 결정적 스케줄(밴드·폰 화면이 같은 박자로 표시)
+# 하: 자유 흔들기(패턴 없음 · 언제든 +1)
+# 중: 🟢 GO 2.8초 → 🟡 HOLD 1.7초 반복 (GO +1 · HOLD 0)
+# 상: 빠른 GO / ⚡ FEVER(2배) / 🔴 FREEZE(−2) / HOLD 반복 (1.2~1.6초 간격)
+SHAKE_PATTERNS = {
+    "하": [],
+    "중": [("go", 2800), ("hold", 1700)],
+    "상": [("go", 1600), ("fever", 1400), ("freeze", 1400), ("go", 1500), ("hold", 1200), ("fever", 1500), ("freeze", 1400)],
+}
 CLICKER_DIFFICULTIES = ("하", "중", "상")
 CLICKER_DEFAULT_DIFFICULTY = "중"
 CLICKER_PENALTY_MAX = 3
@@ -122,6 +142,18 @@ def normalize_stroop_difficulty(value: Any) -> str:
         if v.lower() in alias:
             return alias[v.lower()]
     return STROOP_DEFAULT_DIFFICULTY
+
+
+def normalize_shake_difficulty(value: Any) -> str:
+    """폰 흔들기 난이도(하/중/상) 정규화 — 알 수 없으면 기본 '중'."""
+    if isinstance(value, str):
+        v = value.strip()
+        if v in SHAKE_DIFFICULTIES:
+            return v
+        alias = {"low": "하", "easy": "하", "medium": "중", "normal": "중", "hard": "상", "high": "상"}
+        if v.lower() in alias:
+            return alias[v.lower()]
+    return SHAKE_DEFAULT_DIFFICULTY
 
 
 def clamp_db(value: Any) -> float:
@@ -261,6 +293,12 @@ class Hub:
         self.chosung_correct_counts: dict[str, int] = {}
         self.chosung_rounds_played: int = 0
         self.chosung_auto_next: bool = True
+
+        # 🤔 소수결 눈치게임 포인트 모드 (5·7·10문제 세트 · 탈락 없음)
+        self.minority_points: dict[str, int] = {}
+        self.minority_correct_counts: dict[str, int] = {}
+        self.minority_rounds_played: int = 0
+        self.minority_auto_next: bool = True
 
         self.ui: dict = {
             "stageOnly": False, "qrBig": False, "freeBoard": False,
@@ -457,6 +495,12 @@ class Hub:
                 result = self.on_set_auto_next(client, msg, "chosung")
             elif typ == "chosung:next":
                 result = self.on_next_question(client, msg, "chosung")
+            elif typ == "minority:reset_points":
+                result = self.on_minority_reset_points(client)
+            elif typ == "minority:set_auto_next":
+                result = self.on_set_auto_next(client, msg, "minority")
+            elif typ == "minority:next":
+                result = self.on_next_question(client, msg, "minority")
             elif typ == "demo:set":
                 result = await self.on_demo(client, msg)
             elif typ == "host:sync":
@@ -483,6 +527,7 @@ class Hub:
             "demo": bool(p.get("demo")),
             "oxPoints": int(self.ox_points.get(p["client_id"], 0)),
             "chosungPoints": int(self.chosung_points.get(p["client_id"], 0)),
+            "minorityPoints": int(self.minority_points.get(p["client_id"], 0)),
         }
 
     def connected_ids(self) -> list[str]:
@@ -518,7 +563,15 @@ class Hub:
         """초성 퀴즈 세션 포인트 순위 (OX 와도 분리된 초성 전용 포인트)."""
         return self._points_ranking(self.chosung_points, self.chosung_correct_counts)
 
-    def base_state(self, now: int, ox_rows: Optional[list] = None, cs_rows: Optional[list] = None) -> dict:
+    def minority_points_map(self) -> dict[str, int]:
+        return {cid: int(self.minority_points.get(cid, 0)) for cid in self.players}
+
+    def minority_ranking(self) -> list[dict]:
+        """소수결 눈치게임 세션 포인트 순위 (다른 퀴즈와 분리된 소수결 전용 포인트)."""
+        return self._points_ranking(self.minority_points, self.minority_correct_counts)
+
+    def base_state(self, now: int, ox_rows: Optional[list] = None, cs_rows: Optional[list] = None,
+                   mn_rows: Optional[list] = None) -> dict:
         connected = sum(1 for p in self.players.values() if p["connected"])
         return {
             "title": self.title,
@@ -546,6 +599,10 @@ class Hub:
             "chosungRanking": cs_rows if cs_rows is not None else self.chosung_ranking(),
             "chosungRoundsPlayed": self.chosung_rounds_played,
             "chosungAutoNext": bool(self.chosung_auto_next),
+            "minorityPoints": self.minority_points_map(),
+            "minorityRanking": mn_rows if mn_rows is not None else self.minority_ranking(),
+            "minorityRoundsPlayed": self.minority_rounds_played,
+            "minorityAutoNext": bool(self.minority_auto_next),
         }
 
     def state_round(self, now: int, host: bool) -> Optional[dict]:
@@ -556,9 +613,10 @@ class Hub:
                 rd["standings"] = standings
         return rd
 
-    def host_state(self, now: Optional[int] = None, ox_rows: Optional[list] = None, cs_rows: Optional[list] = None) -> dict:
+    def host_state(self, now: Optional[int] = None, ox_rows: Optional[list] = None, cs_rows: Optional[list] = None,
+                   mn_rows: Optional[list] = None) -> dict:
         now = now or now_ms()
-        st = self.base_state(now, ox_rows=ox_rows, cs_rows=cs_rows)
+        st = self.base_state(now, ox_rows=ox_rows, cs_rows=cs_rows, mn_rows=mn_rows)
         st["type"] = "host:state"
         st["round"] = self.state_round(now, host=True)
         st["winnersHistory"] = self.winners_history[-80:]
@@ -568,7 +626,7 @@ class Hub:
 
     # ------------------------------------------------------------------ /join(관객) 초경량 상태
     def audience_shared_state(self, now: int, ox_rows: list[dict], cs_rows: list[dict],
-                              round_shared: Optional[dict]) -> dict:
+                              round_shared: Optional[dict], mn_rows: Optional[list[dict]] = None) -> dict:
         """모든 관객에게 똑같이 보내는 공용 부분 — 한 번만 직렬화한다.
 
         전체 players 배열, oxPoints/chosungPoints 맵, 전체 oxRanking/chosungRanking,
@@ -598,6 +656,9 @@ class Hub:
             "chosungRanking": cs_rows[:5],
             "chosungRoundsPlayed": self.chosung_rounds_played,
             "chosungAutoNext": bool(self.chosung_auto_next),
+            "minorityRanking": (mn_rows if mn_rows is not None else self.minority_ranking())[:5],
+            "minorityRoundsPlayed": self.minority_rounds_played,
+            "minorityAutoNext": bool(self.minority_auto_next),
             "round": round_shared,
         }
 
@@ -824,6 +885,62 @@ class Hub:
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             })
 
+        elif key == "minority":
+            revealed = bool(r["revealed"])
+            choices = r.get("choices", {})
+            counts = {"A": 0, "B": 0}
+            if revealed:
+                for ch in choices.values():
+                    side = ch.get("choice")
+                    if side in counts:
+                        counts[side] += 1
+            pa = r.get("points_awarded", {}) or {}
+            # 관객에게는 상위 5명의 획득 포인트만 공유 (전체 500명 맵 전송 금지)
+            top_pa = {row["clientId"]: int(pa.get(row["clientId"], 0)) for row in self.minority_ranking()[:5]}
+            ctx["minority"] = {
+                "choices": choices, "revealed": revealed, "awarded": pa,
+                "results": r.get("result_map", {}) or {},
+            }
+            out.update({
+                "question": r["question"], "a": r["a"], "b": r["b"],
+                "category": r.get("category", ""),
+                "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "hasNext": bool(r.get("has_next")),
+                "nextPos": ((int(r.get("deck_pos") or 0) + 1) if r.get("has_next") else 0),
+                "duration": r.get("duration", MINORITY_DEFAULT_DURATION),
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "revealed": revealed,
+                "counts": (counts if revealed else {"A": 0, "B": 0}),
+                "answeredCount": len(choices),
+                "minoritySide": (r.get("minority_side") if revealed else None),
+                "tie": bool(r.get("tie")) if revealed else False,
+                "unanimous": bool(r.get("unanimous")) if revealed else False,
+                "pointsAwarded": (top_pa if revealed else {}),
+                "autoNext": bool(r.get("auto_next")),
+                "autoNextAt": (r.get("auto_next_at") if (revealed and r.get("auto_next_at")) else None),
+                "setComplete": bool(r.get("set_complete")),
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
+        elif key == "shake":
+            scores = r.get("scores", {})
+            top = []
+            for cid in sorted(scores, key=lambda c: (-scores.get(c, 0), (self.players.get(c) or {}).get("joined_at", 0), c)):
+                p = self.players.get(cid)
+                if not p or scores.get(cid, 0) <= 0:
+                    continue
+                top.append({"clientId": cid, "name": p["name"], "score": int(scores[cid])})
+                if len(top) >= 5:
+                    break
+            ctx["shake"] = {"scores": scores, "shakes": r.get("shakes", {})}
+            out.update({
+                "duration": r["duration"], "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "shakeDifficulty": r.get("shake_difficulty", SHAKE_DEFAULT_DIFFICULTY),
+                "pattern": r.get("pattern", []), "patternTotalMs": r.get("pattern_total_ms", 0),
+                "top": top,
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            })
+
         if ended:
             out["standingTotal"] = standing_total
         return out, ctx
@@ -901,6 +1018,24 @@ class Hub:
             elif key == "decibel":
                 peaks, latest = ctx.get("decibel") or ({}, {})
                 my = {"peak": round(float(peaks.get(cid, 0.0)), 1), "latest": round(float(latest.get(cid, 30.0)), 1)}
+            elif key == "minority":
+                c = ctx.get("minority") or {}
+                ch = (c.get("choices") or {}).get(cid)
+                choice = ch.get("choice") if isinstance(ch, dict) else None
+                if c.get("revealed"):
+                    my = {
+                        "choice": choice, "submitted": bool(ch),
+                        "points": int((c.get("awarded") or {}).get(cid, 0)),
+                        "result": (c.get("results") or {}).get(cid, "none"),
+                    }
+                else:
+                    my = {"choice": choice, "submitted": bool(ch)}
+            elif key == "shake":
+                sc = ctx.get("shake") or {}
+                my = {
+                    "score": int((sc.get("scores") or {}).get(cid, 0)),
+                    "shakes": int((sc.get("shakes") or {}).get(cid, 0)),
+                }
         stg = ctx.get("standings") or {}
         if cid in stg:
             my = dict(my)
@@ -908,13 +1043,14 @@ class Hub:
         return my
 
     def audience_state_text(self, cid: Optional[str], now: int, ox_rows: Optional[list[dict]] = None,
-                            cs_rows: Optional[list[dict]] = None) -> str:
+                            cs_rows: Optional[list[dict]] = None, mn_rows: Optional[list[dict]] = None) -> str:
         """관객 한 명 분의 public:state JSON 문자열을 만든다.
 
         공용 부분은 한 번만 직렬화해 재사용하고, 개인 부분(`me`·`my`)만 이어 붙인다.
         """
         ox_rows = ox_rows if ox_rows is not None else self.ox_ranking()
         cs_rows = cs_rows if cs_rows is not None else self.chosung_ranking()
+        mn_rows = mn_rows if mn_rows is not None else self.minority_ranking()
         r = self.round
         standings_map: dict = {}
         standing_total = 0
@@ -923,36 +1059,41 @@ class Hub:
             standing_total = len(stg)
             standings_map = {row["clientId"]: row for row in stg}
         round_shared, ctx = self.audience_round_shared(now, standings_map, standing_total)
-        shared = self.audience_shared_state(now, ox_rows, cs_rows, round_shared)
+        shared = self.audience_shared_state(now, ox_rows, cs_rows, round_shared, mn_rows=mn_rows)
         shared_json = json.dumps(shared, ensure_ascii=False, separators=(",", ":"))
         ox_rank = {row["clientId"]: row["rank"] for row in ox_rows}
         cs_rank = {row["clientId"]: row["rank"] for row in cs_rows}
-        return self._compose_audience_text(shared_json, cid, ctx, ox_rank, cs_rank)
+        mn_rank = {row["clientId"]: row["rank"] for row in mn_rows}
+        return self._compose_audience_text(shared_json, cid, ctx, ox_rank, cs_rank, mn_rank)
 
-    def _personal_audience_fragment(self, cid: Optional[str], ctx: dict, ox_rank: dict, cs_rank: dict) -> str:
+    def _personal_audience_fragment(self, cid: Optional[str], ctx: dict, ox_rank: dict, cs_rank: dict,
+                                    mn_rank: Optional[dict] = None) -> str:
         p = self.players.get(cid) if cid else None
         if not p:
             return '"me":null,"my":null'
+        mn_rank = mn_rank or {}
         me = {
             "id": cid, "name": p["name"], "team": p["team"], "connected": p["connected"],
             "drawNumber": p.get("draw_number", 0), "demo": bool(p.get("demo")),
             "oxPoints": int(self.ox_points.get(cid, 0)), "oxRank": int(ox_rank.get(cid, 0)),
             "chosungPoints": int(self.chosung_points.get(cid, 0)), "chosungRank": int(cs_rank.get(cid, 0)),
+            "minorityPoints": int(self.minority_points.get(cid, 0)), "minorityRank": int(mn_rank.get(cid, 0)),
         }
         my = self.audience_my(cid, ctx)
         personal_json = json.dumps({"me": me, "my": my}, ensure_ascii=False, separators=(",", ":"))
         return personal_json[1:-1]
 
     def _compose_audience_text(self, shared_json: str, cid: Optional[str], ctx: dict,
-                               ox_rank: dict, cs_rank: dict) -> str:
+                               ox_rank: dict, cs_rank: dict, mn_rank: Optional[dict] = None) -> str:
         shared_inner = shared_json[1:-1]
-        return "{" + shared_inner + "," + self._personal_audience_fragment(cid, ctx, ox_rank, cs_rank) + "}"
+        return "{" + shared_inner + "," + self._personal_audience_fragment(cid, ctx, ox_rank, cs_rank, mn_rank) + "}"
 
     async def send_audience_state(self, client: Client) -> None:
         now = now_ms()
         ox_rows = self.ox_ranking()
         cs_rows = self.chosung_ranking()
-        text = self.audience_state_text(client.client_id, now, ox_rows, cs_rows)
+        mn_rows = self.minority_ranking()
+        text = self.audience_state_text(client.client_id, now, ox_rows, cs_rows, mn_rows)
         await client.send_text(text)
 
     def public_state(self, now: Optional[int] = None) -> dict:
@@ -1155,6 +1296,47 @@ class Hub:
                 cids = pool(peaks.keys())
                 cids.sort(key=lambda cid: (-peaks.get(cid, 0.0), joined(cid), cid))
                 return [make_row(cid, i + 1, f"{round(peaks.get(cid, 0.0), 1):.1f} dB", peakDb=round(peaks.get(cid, 0.0), 1)) for i, cid in enumerate(cids)]
+
+            if key == "minority":
+                choices = r.get("choices", {}) or {}
+                pa = r.get("points_awarded", {}) or {}
+                res_map = r.get("result_map", {}) or {}
+                cids = pool(choices.keys())
+                cids.sort(key=lambda cid: (-int(pa.get(cid, 0)), 0 if cid in choices else 1, joined(cid), cid))
+                rows = []
+                for i, cid in enumerate(cids):
+                    ch = (choices.get(cid) or {}).get("choice")
+                    res = res_map.get(cid, "none")
+                    gain = int(pa.get(cid, 0))
+                    if res == "minority":
+                        extra = f"소수파 {ch} 선택 · +{gain}P"
+                    elif res == "tie":
+                        extra = f"동점 보너스 {ch} · +{gain}P"
+                    elif res == "majority":
+                        extra = f"다수파 {ch} 선택 · +0P"
+                    elif res == "same":
+                        extra = f"전원 같은 선택 {ch} · +0P"
+                    else:
+                        extra = "미선택 · +0P"
+                    rows.append(make_row(cid, i + 1, extra, choice=ch, result=res, points=gain))
+                return rows
+
+            if key == "shake":
+                scores = r.get("scores", {}) or {}
+                shakes = r.get("shakes", {}) or {}
+                good = r.get("good", {}) or {}
+                bad = r.get("bad", {}) or {}
+                cids = pool(scores.keys())
+                cids.sort(key=lambda cid: (-int(scores.get(cid, 0)), -int(shakes.get(cid, 0)), joined(cid), cid))
+                rows = []
+                for i, cid in enumerate(cids):
+                    sc = int(scores.get(cid, 0))
+                    sh = int(shakes.get(cid, 0))
+                    extra = f"{sc}점 · 흔들기 {sh}회"
+                    if int(bad.get(cid, 0)) > 0:
+                        extra += f" · 감점 {int(bad.get(cid, 0))}회"
+                    rows.append(make_row(cid, i + 1, extra, score=sc, shakes=sh, good=int(good.get(cid, 0)), bad=int(bad.get(cid, 0))))
+                return rows
         except Exception:
             return []
         return []
@@ -1163,8 +1345,9 @@ class Hub:
         now = now_ms()
         ox_rows = self.ox_ranking()
         cs_rows = self.chosung_ranking()
+        mn_rows = self.minority_ranking()
         # /host · /remote: 전체 상태 그대로 — 한 번만 직렬화해 재사용하고 비차단으로 보낸다
-        hs = self.host_state(now, ox_rows=ox_rows, cs_rows=cs_rows)
+        hs = self.host_state(now, ox_rows=ox_rows, cs_rows=cs_rows, mn_rows=mn_rows)
         host_text = json.dumps(hs, ensure_ascii=False, separators=(",", ":"))
         for c in list(self.hosts | self.remotes):
             if c.alive:
@@ -1182,18 +1365,19 @@ class Hub:
             standings_map = {row["clientId"]: row for row in stg}
         round_shared, ctx = self.audience_round_shared(now, standings_map, standing_total)
         shared_json = json.dumps(
-            self.audience_shared_state(now, ox_rows, cs_rows, round_shared),
+            self.audience_shared_state(now, ox_rows, cs_rows, round_shared, mn_rows=mn_rows),
             ensure_ascii=False, separators=(",", ":"),
         )
         shared_inner = shared_json[1:-1]
         ox_rank = {row["clientId"]: row["rank"] for row in ox_rows}
         cs_rank = {row["clientId"]: row["rank"] for row in cs_rows}
+        mn_rank = {row["clientId"]: row["rank"] for row in mn_rows}
         frag_cache: dict[Optional[str], str] = {}
         for c in aud:
             cid = c.client_id
             frag = frag_cache.get(cid)
             if frag is None:
-                frag = self._personal_audience_fragment(cid, ctx, ox_rank, cs_rank)
+                frag = self._personal_audience_fragment(cid, ctx, ox_rank, cs_rank, mn_rank)
                 frag_cache[cid] = frag
             c.offer_text("{" + shared_inner + "," + frag + "}")
 
@@ -1446,6 +1630,48 @@ class Hub:
                 "endsAt": r["ends_at"], "peaks": r["peaks"], "latest": r["latest"],
                 "winners": r.get("winners", []), "summary": r.get("summary", ""),
             }
+        if key == "minority":
+            revealed = bool(r["revealed"])
+            choices = r.get("choices", {}) or {}
+            counts = {"A": 0, "B": 0}
+            if revealed:
+                for ch in choices.values():
+                    side = ch.get("choice")
+                    if side in counts:
+                        counts[side] += 1
+            pa = r.get("points_awarded", {}) or {}
+            return {
+                "key": key, "question": r["question"], "a": r["a"], "b": r["b"],
+                "category": r.get("category", ""),
+                "deck": (r.get("deck") or []) if host else [],
+                "deckPos": r.get("deck_pos", 0), "deckTotal": r.get("deck_total", 0),
+                "hasNext": bool(r.get("has_next")),
+                "nextPos": ((int(r.get("deck_pos") or 0) + 1) if r.get("has_next") else 0),
+                "duration": r.get("duration", MINORITY_DEFAULT_DURATION),
+                "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "revealed": revealed,
+                "counts": (counts if revealed else {"A": 0, "B": 0}),
+                "answeredCount": len(choices),
+                "minoritySide": (r.get("minority_side") if revealed else None),
+                "tie": bool(r.get("tie")) if revealed else False,
+                "unanimous": bool(r.get("unanimous")) if revealed else False,
+                "pointsAwarded": ({cid: int(v) for cid, v in pa.items()} if revealed else {}),
+                "autoNext": bool(r.get("auto_next")),
+                "autoNextAt": (r.get("auto_next_at") if (revealed and r.get("auto_next_at")) else None),
+                "setComplete": bool(r.get("set_complete")),
+                "minorityPoints": self.minority_points_map() if host else None,
+                "minorityRanking": self.minority_ranking()[:10] if host else None,
+                "minorityRoundsPlayed": self.minority_rounds_played,
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            }
+        if key == "shake":
+            return {
+                "key": key, "duration": r["duration"], "startedAt": r["started_at"], "endsAt": r["ends_at"],
+                "shakeDifficulty": r.get("shake_difficulty", SHAKE_DEFAULT_DIFFICULTY),
+                "pattern": r.get("pattern", []), "patternTotalMs": r.get("pattern_total_ms", 0),
+                "scores": r["scores"], "shakes": r["shakes"], "good": r["good"], "bad": r["bad"],
+                "winners": r.get("winners", []), "summary": r.get("summary", ""),
+            }
         return None
 
     @staticmethod
@@ -1633,6 +1859,13 @@ class Hub:
             r["fallback"].setdefault(cid, 30.0)
             if cid not in r.get("active_ids", []):
                 r.setdefault("active_ids", []).append(cid)
+        elif key == "shake":
+            r["scores"].setdefault(cid, 0)
+            r["shakes"].setdefault(cid, 0)
+            r["good"].setdefault(cid, 0)
+            r["bad"].setdefault(cid, 0)
+            if cid not in r.get("active_ids", []):
+                r.setdefault("active_ids", []).append(cid)
         return
 
     async def send_private_state(self, cid: str) -> None:
@@ -1792,10 +2025,14 @@ class Hub:
         self.chosung_points.clear()
         self.chosung_correct_counts.clear()
         self.chosung_rounds_played = 0
+        self.minority_points.clear()
+        self.minority_correct_counts.clear()
+        self.minority_rounds_played = 0
         self.queue_broadcast()
-        return {"ok": True, "message": "당첨자 목록과 OX·초성 포인트를 모두 초기화했어요.",
+        return {"ok": True, "message": "당첨자 목록과 OX·초성·소수결 포인트를 모두 초기화했어요.",
                 "oxPoints": self.ox_points_map(), "oxRanking": self.ox_ranking(), "oxRoundsPlayed": 0,
-                "chosungPoints": self.chosung_points_map(), "chosungRanking": self.chosung_ranking(), "chosungRoundsPlayed": 0}
+                "chosungPoints": self.chosung_points_map(), "chosungRanking": self.chosung_ranking(), "chosungRoundsPlayed": 0,
+                "minorityPoints": self.minority_points_map(), "minorityRanking": self.minority_ranking(), "minorityRoundsPlayed": 0}
 
     def on_ox_reset_points(self, client: Client) -> dict:
         err = self.require_host(client)
@@ -1819,15 +2056,43 @@ class Hub:
         return {"ok": True, "message": "🔄 초성 포인트를 초기화했어요! 새 초성 세트를 시작할 수 있어요.",
                 "chosungPoints": self.chosung_points_map(), "chosungRanking": self.chosung_ranking(), "chosungRoundsPlayed": 0}
 
+    def on_minority_reset_points(self, client: Client) -> dict:
+        err = self.require_host(client)
+        if err:
+            return err
+        self.minority_points.clear()
+        self.minority_correct_counts.clear()
+        self.minority_rounds_played = 0
+        self.queue_broadcast()
+        return {"ok": True, "message": "🔄 소수결 포인트를 초기화했어요! 새 소수결 세트를 시작할 수 있어요.",
+                "minorityPoints": self.minority_points_map(), "minorityRanking": self.minority_ranking(), "minorityRoundsPlayed": 0}
+
+    def _set_auto_next_flag(self, game: str, enabled: bool) -> None:
+        if game == "ox":
+            self.ox_auto_next = enabled
+        elif game == "chosung":
+            self.chosung_auto_next = enabled
+        elif game == "minority":
+            self.minority_auto_next = enabled
+
+    def _schedule_auto_next(self, game: str, r: dict, nxt: dict, idx: int) -> None:
+        if game == "ox":
+            self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=idx: self._ox_auto_advance(rr, nn, ii))
+        elif game == "chosung":
+            self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=idx: self._chosung_auto_advance(rr, nn, ii))
+        else:
+            self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=idx: self._minority_auto_advance(rr, nn, ii))
+
+    GAME_LABELS = {"ox": "OX", "chosung": "초성", "minority": "소수결"}
+
     def on_set_auto_next(self, client: Client, msg: dict, game: str) -> dict:
         err = self.require_host(client)
         if err:
             return err
+        if game not in self.GAME_LABELS:
+            return {"ok": False, "message": "지원하지 않는 게임입니다."}
         enabled = bool(msg.get("enabled", msg.get("autoNext")))
-        if game == "ox":
-            self.ox_auto_next = enabled
-        else:
-            self.chosung_auto_next = enabled
+        self._set_auto_next_flag(game, enabled)
         # 진행 중이던 라운드가 정답 공개 후 자동 넘김 대기 중이면 즉시 취소 / 다시 ON이면 재예약
         r = self.round
         if r and not r.get("preview") and r.get("key") == game and self.active_game == game:
@@ -1843,17 +2108,12 @@ class Hub:
                 if (self.phase == "ended" and r.get("revealed") and r.get("has_next")
                         and not r.get("auto_next_at") and 0 <= cur_idx + 1 < len(deck)):
                     r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
-                    nxt, nidx = deck[cur_idx + 1], cur_idx + 1
-                    if game == "ox":
-                        self.set_timer("autonext", AUTO_NEXT_DELAY_MS,
-                                       lambda rr=r, nn=nxt, ii=nidx: self._ox_auto_advance(rr, nn, ii))
-                    else:
-                        self.set_timer("autonext", AUTO_NEXT_DELAY_MS,
-                                       lambda rr=r, nn=nxt, ii=nidx: self._chosung_auto_advance(rr, nn, ii))
+                    self._schedule_auto_next(game, r, deck[cur_idx + 1], cur_idx + 1)
         self.queue_broadcast()
-        name = "OX" if game == "ox" else "초성"
+        name = self.GAME_LABELS[game]
         return {"ok": True, "autoNext": enabled,
                 "oxAutoNext": bool(self.ox_auto_next), "chosungAutoNext": bool(self.chosung_auto_next),
+                "minorityAutoNext": bool(self.minority_auto_next),
                 "message": (f"⏭️ {name} 자동 다음 문제 ON" if enabled else f"⏹ {name} 자동 다음 문제 OFF")}
 
     def on_next_question(self, client: Client, msg: dict, game: str) -> dict:
@@ -1868,7 +2128,7 @@ class Hub:
         if err:
             return err
         r = self.round
-        name = "OX" if game == "ox" else "초성"
+        name = self.GAME_LABELS.get(game, game)
         if not r or r.get("preview") or r.get("key") != game or self.active_game != game:
             return {"ok": False, "message": f"진행 중인 {name} 퀴즈가 없어요."}
         if self.phase == "countdown":
@@ -1880,8 +2140,10 @@ class Hub:
             # 진행 중에 눌러도 멈추지 않도록: 현재 문제를 먼저 공개·채점합니다.
             if game == "ox":
                 self.reveal_ox(r)
-            else:
+            elif game == "chosung":
                 self.finish_chosung(r)
+            else:
+                self.finish_minority(r)
             forced = True
             if self.round is not r or self.phase != "ended":
                 return {"ok": False, "message": f"{name} 문제를 마무리하지 못해 다음 문제로 넘기지 못했어요."}
@@ -1913,7 +2175,7 @@ class Hub:
                 "duration": r.get("duration", 10),
                 "deck": deck,
             }
-        else:
+        elif game == "chosung":
             ans = nxt.get("answer", "")
             cfg = {
                 "answer": ans, "chosung": nxt.get("chosung", "") or to_chosung(ans),
@@ -1921,6 +2183,14 @@ class Hub:
                 "category": r.get("category", ""),
                 "deckPos": nxt_idx + 1, "deckTotal": total,
                 "duration": r.get("duration", 15),
+                "deck": deck,
+            }
+        else:
+            cfg = {
+                "question": nxt.get("q", ""), "a": nxt.get("a", "A"), "b": nxt.get("b", "B"),
+                "category": r.get("category", ""),
+                "deckPos": nxt_idx + 1, "deckTotal": total,
+                "duration": r.get("duration", MINORITY_DEFAULT_DURATION),
                 "deck": deck,
             }
         # 2번째 문제부터는 3초 카운트다운 없이 바로 시작 (자동 다음 문제와 동일)
@@ -1977,6 +2247,8 @@ class Hub:
             self.ox_correct_counts.pop(cid, None)
             self.chosung_points.pop(cid, None)
             self.chosung_correct_counts.pop(cid, None)
+            self.minority_points.pop(cid, None)
+            self.minority_correct_counts.pop(cid, None)
         if demo_ids:
             self.winners_history = [w for w in self.winners_history if w.get("clientId") not in demo_ids]
             self.board_messages = [m for m in self.board_messages if m.get("clientId") not in demo_ids]
@@ -2228,6 +2500,63 @@ class Hub:
                     r["peaks"][cid] = round(val, 1)
                 changed = True
 
+        elif key == "minority":
+            # 🤖 시연 참가자: 일정 시간 뒤 A/B 선택 (일부는 같은 선택을 반복해 소수파가 생기도록)
+            for i, cid in enumerate(demo_ids):
+                if cid in r["choices"]:
+                    continue
+                if cid not in plan:
+                    plan[cid] = {
+                        "mn_at": r["started_at"] + 450 + i * 320 + rand_int(0, 420),
+                        "mn_choice": "B" if i in (0, 3) else "A",
+                    }
+                if now >= plan[cid]["mn_at"] and now < r["ends_at"]:
+                    r["choices"][cid] = {"choice": plan[cid]["mn_choice"], "at": now}
+                    changed = True
+
+        elif key == "shake":
+            # 🤖 시연 참가자가 타이밍 큐에 맞춰 폰을 흔드는 것처럼 점수를 쌓는다
+            diff = r.get("shake_difficulty", SHAKE_DEFAULT_DIFFICULTY)
+            cue = self.shake_cue_at(r, now)
+            kind = cue["k"] if cue else ("free" if diff == "하" else "hold")
+            for i, cid in enumerate(demo_ids):
+                if cid not in r["scores"]:
+                    continue
+                if cid not in plan:
+                    plan[cid] = {"sh_nxt": now + rand_int(120, 300)}
+                if now < plan[cid]["sh_nxt"]:
+                    continue
+                if diff == "하":
+                    plan[cid]["sh_nxt"] = now + rand_int(170, 330)
+                    r["scores"][cid] = r["scores"].get(cid, 0) + 1
+                    r["shakes"][cid] = r["shakes"].get(cid, 0) + 1
+                    r["good"][cid] = r["good"].get(cid, 0) + 1
+                    changed = True
+                elif kind == "go":
+                    plan[cid]["sh_nxt"] = now + rand_int(160, 340)
+                    r["scores"][cid] = r["scores"].get(cid, 0) + 1
+                    r["shakes"][cid] = r["shakes"].get(cid, 0) + 1
+                    r["good"][cid] = r["good"].get(cid, 0) + 1
+                    changed = True
+                elif kind == "fever":
+                    plan[cid]["sh_nxt"] = now + rand_int(140, 300)
+                    r["scores"][cid] = r["scores"].get(cid, 0) + 2
+                    r["shakes"][cid] = r["shakes"].get(cid, 0) + 1
+                    r["good"][cid] = r["good"].get(cid, 0) + 1
+                    changed = True
+                elif kind == "freeze":
+                    # 가끔 멈추지 못하고 흔들어 −2 (0 밑으로는 내려가지 않음)
+                    plan[cid]["sh_nxt"] = now + rand_int(180, 360)
+                    if (now - r["started_at"]) > 500 and i % 2 == 0 and random.random() < 0.045:
+                        cur = r["scores"].get(cid, 0)
+                        if cur > 0:
+                            r["scores"][cid] = max(0, cur - 2)
+                        r["shakes"][cid] = r["shakes"].get(cid, 0) + 1
+                        r["bad"][cid] = r["bad"].get(cid, 0) + 1
+                        changed = True
+                else:
+                    plan[cid]["sh_nxt"] = now + rand_int(160, 320)
+
         if changed:
             self.queue_broadcast()
 
@@ -2364,6 +2693,50 @@ class Hub:
                     "level": dlv if dlv in ("하", "중", "상") else "",
                 })
         return out
+
+    @staticmethod
+    def _clean_minority_deck(raw: Any) -> list[dict]:
+        """🤔 소수결 눈치게임 덱 — [{q, a, b}] 최대 30문제."""
+        out: list[dict] = []
+        if isinstance(raw, list):
+            for item in raw[:30]:
+                if not isinstance(item, dict):
+                    continue
+                q = clean_text(item.get("q"), 200)
+                if not q:
+                    continue
+                aa = clean_text(item.get("a"), 40) or "A 선택"
+                bb = clean_text(item.get("b"), 40) or "B 선택"
+                out.append({"q": q, "a": aa, "b": bb})
+        return out
+
+    @staticmethod
+    def shake_pattern(difficulty: str) -> list[dict]:
+        return [{"k": k, "ms": int(ms)} for k, ms in SHAKE_PATTERNS.get(difficulty, SHAKE_PATTERNS[SHAKE_DEFAULT_DIFFICULTY])]
+
+    @staticmethod
+    def shake_cue_at(r: dict, t: int) -> Optional[dict]:
+        """서버 시각 t 기준 현재 흔들기 큐(go/hold/fever/freeze) — started_at 기준 결정적 스케줄."""
+        pattern = r.get("pattern") or []
+        if not pattern:
+            return None
+        start = r.get("started_at") or 0
+        ends = r.get("ends_at") or 0
+        if t < start or t >= ends:
+            return None
+        total = int(r.get("pattern_total_ms") or sum(p["ms"] for p in pattern))
+        if total <= 0:
+            return None
+        elapsed = t - start
+        cycle_start = start + (elapsed // total) * total
+        off = elapsed % total
+        acc = 0
+        for p in pattern:
+            ms = int(p["ms"])
+            if off < acc + ms:
+                return {"k": p["k"], "s": cycle_start + acc, "e": cycle_start + acc + ms}
+            acc += ms
+        return None
 
     # ------------------------------------------------------------------ game start
     async def on_start(self, client: Client, msg: dict) -> dict:
@@ -2713,6 +3086,78 @@ class Hub:
             }
             self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
             self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_decibel(r))
+            self.queue_broadcast()
+            asyncio.create_task(self.emit_sfx("start"))
+            return {"ok": True}
+
+        if game == "minority":
+            question = clean_text(cfg.get("question"), 200)
+            a_text = clean_text(cfg.get("a"), 40) or "A 선택"
+            b_text = clean_text(cfg.get("b"), 40) or "B 선택"
+            category = clean_text(cfg.get("category"), 40)
+            deck = self._clean_minority_deck(cfg.get("deck"))
+            try:
+                deck_pos = int(cfg.get("deckPos") or 0)
+            except Exception:
+                deck_pos = 0
+            try:
+                deck_total = int(cfg.get("deckTotal") or 0)
+            except Exception:
+                deck_total = 0
+            if deck and deck_total <= 0:
+                deck_total = len(deck)
+            if deck and not (1 <= deck_pos <= len(deck)):
+                match_idx = next((i for i, it in enumerate(deck) if it["q"] == question), -1)
+                deck_pos = (match_idx + 1) if match_idx >= 0 else 1
+            if deck and 1 <= deck_pos <= len(deck):
+                item = deck[deck_pos - 1]
+                question, a_text, b_text = item["q"], item["a"], item["b"]
+            if not question:
+                return {"ok": False, "message": "소수결 질문을 입력하거나 카테고리를 골라 주세요."}
+            try:
+                duration = int(cfg.get("duration", MINORITY_DEFAULT_DURATION))
+            except Exception:
+                duration = MINORITY_DEFAULT_DURATION
+            duration = int(clamp(duration, 3, 60))
+            r = {
+                "key": "minority", "question": question, "a": a_text, "b": b_text,
+                "category": category,
+                "deck_pos": deck_pos, "deck_total": deck_total, "deck": deck,
+                "duration": duration,
+                "auto_next": bool(self.minority_auto_next) if len(deck) > 1 else False,
+                "auto_next_at": None, "set_complete": False,
+                "has_next": bool(deck and 1 <= deck_pos < len(deck)),
+                "started_at": now, "ends_at": now + duration * 1000,
+                "revealed": False, "choices": {}, "active_ids": active_ids, "winners": [],
+                "points_awarded": {}, "result_map": {}, "minority_side": None,
+                "tie": False, "unanimous": False,
+            }
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_minority(r))
+            self.queue_broadcast()
+            asyncio.create_task(self.emit_sfx("start"))
+            return {"ok": True}
+
+        if game == "shake":
+            try:
+                duration = int(cfg.get("duration", SHAKE_DEFAULT_DURATION))
+            except Exception:
+                duration = SHAKE_DEFAULT_DURATION
+            duration = int(clamp(duration, 5, 180))
+            diff = normalize_shake_difficulty(cfg.get("shakeDifficulty", cfg.get("difficulty")))
+            pattern = self.shake_pattern(diff)
+            r = {
+                "key": "shake", "duration": duration, "shake_difficulty": diff,
+                "pattern": pattern, "pattern_total_ms": sum(p["ms"] for p in pattern),
+                "started_at": now, "ends_at": now + duration * 1000,
+                "scores": {cid: 0 for cid in active_ids},
+                "shakes": {cid: 0 for cid in active_ids},
+                "good": {cid: 0 for cid in active_ids},
+                "bad": {cid: 0 for cid in active_ids},
+                "last_at": {}, "active_ids": active_ids, "winners": [],
+            }
+            self.clear_round_and_phase_playing(game, r, now, skip_countdown=skip_countdown)
+            self.set_timer("main", delay_ms + duration * 1000 + 30, lambda: self.finish_shake(r))
             self.queue_broadcast()
             asyncio.create_task(self.emit_sfx("start"))
             return {"ok": True}
@@ -3372,6 +3817,182 @@ class Hub:
         self.begin_finish(r, f"📢 데시벨 배틀 종료! 1등 {top['name']}님 — {top['peakDb']:.1f} dB!")
         asyncio.create_task(self.emit_sfx("win"))
 
+    # ================================================================== GAME: MINORITY
+    def _minority_auto_advance(self, r: dict, nxt: dict, idx: int) -> None:
+        if self.round is not r or self.active_game != "minority":
+            return
+        total = int(r.get("deck_total") or len(r.get("deck") or []))
+        cfg = {
+            "question": nxt.get("q", ""), "a": nxt.get("a", "A"), "b": nxt.get("b", "B"),
+            "category": r.get("category", ""),
+            "deckPos": idx + 1, "deckTotal": total,
+            "duration": r.get("duration", MINORITY_DEFAULT_DURATION),
+            "deck": r.get("deck") or [],
+        }
+        res = self.start_game("minority", cfg, skip_countdown=True)
+        if not res.get("ok"):
+            self.queue_broadcast()
+
+    def finish_minority(self, r: dict) -> None:
+        """🤔 소수결 눈치게임 공개·채점.
+
+        - 적은 쪽(소수파)을 고른 사람만 +100P, 다수파 0P, 미선택 0P
+        - A:B 동점 → 양쪽 모두 소수! 전원 +50P
+        - 한쪽에 몰림(0명) → 아무도 소수가 아님! 전원 0P
+        """
+        if self.round is not r or self.phase != "playing" or r["revealed"]:
+            return
+        r["revealed"] = True
+        choices = {
+            cid: v for cid, v in (r.get("choices") or {}).items()
+            if cid in self.players and isinstance(v, dict) and v.get("choice") in ("A", "B")
+        }
+        counts = {"A": 0, "B": 0}
+        for v in choices.values():
+            counts[v["choice"]] += 1
+        na, nb = counts["A"], counts["B"]
+        voters = na + nb
+        candidates = [cid for cid in r.get("active_ids", []) if cid in self.players]
+        for cid in choices:
+            if cid in self.players and cid not in candidates:
+                candidates.append(cid)
+        points_awarded: dict[str, int] = {cid: 0 for cid in candidates}
+        result_map: dict[str, str] = {cid: ("majority" if cid in choices else "none") for cid in candidates}
+        winner_ids: list[str] = []
+        r["tie"] = False
+        r["unanimous"] = False
+        r["minority_side"] = None
+
+        if voters == 0:
+            summary = "아무도 선택하지 않았어요! 다음 문제에서 눈치를 발휘해 보세요 🤔"
+        elif na == nb:
+            r["tie"] = True
+            winner_ids = sorted(choices.keys(), key=lambda cid: (self.players[cid]["joined_at"], cid))
+            for cid in winner_ids:
+                points_awarded[cid] = MINORITY_POINT_TIE
+                result_map[cid] = "tie"
+            summary = f"🤝 동점! A {na}명 : B {nb}명 — 양쪽 모두 소수! 전원 +{MINORITY_POINT_TIE}P"
+        elif na == 0 or nb == 0:
+            r["unanimous"] = True
+            side = "A" if na else "B"
+            for cid in choices:
+                result_map[cid] = "same"
+            summary = f"😅 전원 같은 선택! {side} {counts[side]}명 : 0명 — 아무도 소수가 아니에요! 0P"
+        else:
+            side = "A" if na < nb else "B"
+            other = "B" if side == "A" else "A"
+            r["minority_side"] = side
+            winner_ids = sorted(
+                [cid for cid, v in choices.items() if v["choice"] == side],
+                key=lambda cid: (self.players[cid]["joined_at"], cid),
+            )
+            for cid in winner_ids:
+                points_awarded[cid] = MINORITY_POINT_MINORITY
+                result_map[cid] = "minority"
+            summary = (f"🤔 소수파 {side} 승리! {side} {counts[side]}명 vs {other} {counts[other]}명 — "
+                       f"소수 {len(winner_ids)}명 +{MINORITY_POINT_MINORITY}P · 다수 0P")
+
+        for cid, gain in points_awarded.items():
+            if gain > 0:
+                self.minority_points[cid] = int(self.minority_points.get(cid, 0)) + gain
+                self.minority_correct_counts[cid] = int(self.minority_correct_counts.get(cid, 0)) + 1
+        r["points_awarded"] = points_awarded
+        r["result_map"] = result_map
+        self.minority_rounds_played += 1
+
+        entries = []
+        for cid in winner_ids[: TOP_RESULTS_N]:
+            if cid in self.players:
+                entries.append({
+                    "client_id": cid, "choice": choices[cid]["choice"],
+                    "gain": int(points_awarded.get(cid, 0)),
+                    "result": ("tie" if r["tie"] else "minority"),
+                })
+        self.award(r, entries, track_drawn=False)
+
+        # ⏭️ 다음 문제 (OX·초성과 동일): 자동 ON이면 5초 뒤 자동 출제, OFF면 minority:next 로 이어서 출제
+        deck = r.get("deck") or []
+        cur_idx = int(r.get("deck_pos") or 1) - 1
+        has_next = bool(deck and 0 <= cur_idx + 1 < len(deck))
+        nxt = deck[cur_idx + 1] if (has_next and r.get("auto_next")) else None
+        next_idx = (cur_idx + 1) if nxt is not None else -1
+        set_complete = bool(deck and not has_next)
+        r["has_next"] = has_next
+        r["set_complete"] = set_complete
+        if set_complete:
+            top5 = [row for row in self.minority_ranking()[:5] if row["points"] > 0]
+            total_q = r.get("deck_total") or len(deck)
+            if top5:
+                final_txt = " · ".join(f"{i + 1}위 {row['name']}({row['points']}P)" for i, row in enumerate(top5))
+                summary += f" · 🏁 {total_q}문제 세트 완료! 🏆 소수결 최종 1~5등: {final_txt}"
+            else:
+                summary += f" · 🏁 {total_q}문제 세트 완료!"
+        self.begin_finish(r, summary)
+        if nxt is not None:
+            r["auto_next_at"] = now_ms() + AUTO_NEXT_DELAY_MS
+            self.set_timer("autonext", AUTO_NEXT_DELAY_MS, lambda rr=r, nn=nxt, ii=next_idx: self._minority_auto_advance(rr, nn, ii))
+        asyncio.create_task(self.emit_sfx("win" if winner_ids else "buzz"))
+
+    # ================================================================== GAME: SHAKE
+    def shake_apply(self, r: dict, cid: str, now: int, source: str = "") -> dict:
+        """폰 흔들기 1회 채점 — 서버 시각 기준 큐로득점/감점을 결정한다."""
+        if now > r["ends_at"]:
+            return {"ok": False, "message": "시간 종료!"}
+        last = r.get("last_at", {}).get(cid, 0)
+        if now - last < SHAKE_DEBOUNCE_MS:
+            return {"ok": True, "ignored": True, "score": int(r["scores"].get(cid, 0)),
+                    "shakes": int(r["shakes"].get(cid, 0))}
+        r.setdefault("last_at", {})[cid] = now
+        diff = r.get("shake_difficulty", SHAKE_DEFAULT_DIFFICULTY)
+        cue = self.shake_cue_at(r, now)
+        kind = cue["k"] if cue else ("free" if diff == "하" else "hold")
+        cur = int(r["scores"].get(cid, 0))
+        if diff == "하":
+            gain = 1
+        elif diff == "중":
+            gain = 1 if kind == "go" else 0
+        else:
+            if kind == "go":
+                gain = 1
+            elif kind == "fever":
+                gain = 2
+            elif kind == "freeze":
+                gain = -2
+            else:
+                gain = 0
+        new = max(0, cur + gain)
+        applied = new - cur
+        r["scores"][cid] = new
+        r["shakes"][cid] = int(r["shakes"].get(cid, 0)) + 1
+        if gain > 0 and applied > 0:
+            r["good"][cid] = int(r["good"].get(cid, 0)) + 1
+        elif gain < 0:
+            r["bad"][cid] = int(r["bad"].get(cid, 0)) + 1
+        self.queue_broadcast()
+        return {"ok": True, "gain": gain, "applied": applied, "score": new,
+                "shakes": int(r["shakes"][cid]), "cue": kind, "source": source}
+
+    def finish_shake(self, r: dict) -> None:
+        if self.round is not r or self.phase != "playing":
+            return
+        scores = r["scores"]
+        eligible = [cid for cid in scores if cid in self.players and scores.get(cid, 0) > 0]
+        if not eligible:
+            self.begin_finish(r, "🥤 아무도 흔들지 않았어요! 폰을 흔들거나 버튼을 눌러 점수를 쌓아 보세요!")
+            asyncio.create_task(self.emit_sfx("buzz"))
+            return
+        eligible.sort(key=lambda cid: (-scores.get(cid, 0), -r["shakes"].get(cid, 0), self.players[cid]["joined_at"], cid))
+        entries = []
+        for cid in eligible[: TOP_RESULTS_N]:
+            entries.append({
+                "client_id": cid,
+                "score": int(scores.get(cid, 0)), "shakes": int(r["shakes"].get(cid, 0)),
+            })
+        awarded = self.award(r, entries, track_drawn=False)
+        top = awarded[0]
+        self.begin_finish(r, f"🥤 폰 흔들기 종료! 1등 {top['name']}님 — {top['score']}점 (흔들기 {top['shakes']}회)")
+        asyncio.create_task(self.emit_sfx("win"))
+
     # ------------------------------------------------------------------ game controls
     def on_control(self, client: Client, msg: dict) -> dict:
         err = self.require_host(client)
@@ -3394,7 +4015,7 @@ class Hub:
                 return {"ok": True, "message": "시작을 취소했어요."}
             return {"ok": False, "message": "카운트다운 후에 사용할 수 있어요."}
         if self.phase == "ended":
-            if action == "cancel_auto" and key in ("ox", "chosung") and r.get("auto_next_at"):
+            if action == "cancel_auto" and key in ("ox", "chosung", "minority") and r.get("auto_next_at"):
                 self.cancel_timer("autonext")
                 r["auto_next_at"] = None
                 r["auto_next"] = False
@@ -3430,6 +4051,10 @@ class Hub:
                 self.finish_bowling(r)
             elif key == "decibel":
                 self.finish_decibel(r)
+            elif key == "minority":
+                self.finish_minority(r)
+            elif key == "shake":
+                self.finish_shake(r)
             else:
                 return {"ok": False, "message": "이 게임은 즉시 종료를 지원하지 않아요."}
             return {"ok": True, "message": "게임을 종료했어요."}
@@ -3446,6 +4071,8 @@ class Hub:
                 self.finish_snowball(r)
             elif key == "bowling":
                 self.finish_bowling(r)
+            elif key == "minority":
+                self.finish_minority(r)
             else:
                 return {"ok": False, "message": "공개할 내용이 없습니다."}
             return {"ok": True, "message": "결과를 공개했어요."}
@@ -3748,6 +4375,28 @@ class Hub:
                 self.queue_broadcast()
                 return {"ok": True, "peak": round(r["peaks"].get(cid, 0.0), 1)}
             return {"ok": False, "message": "지원하지 않는 동작입니다."}
+
+        # ---------------- MINORITY (소수결 눈치게임)
+        if key == "minority":
+            if atype != "choice":
+                return {"ok": False, "message": "A 또는 B를 선택해 주세요."}
+            if r["revealed"]:
+                return {"ok": False, "message": "이미 공개되었어요."}
+            side = str(data.get("choice", "")).upper()
+            if side not in ("A", "B"):
+                return {"ok": False, "message": "A 또는 B를 선택해 주세요."}
+            if now > r["ends_at"]:
+                return {"ok": False, "message": "시간 종료!"}
+            # 타이머 종료 전까지는 자유롭게 바꿀 수 있다 (선택은 비공개 — 공개 때 소수파 승리!)
+            r["choices"][cid] = {"choice": side, "at": now}
+            self.queue_broadcast()
+            return {"ok": True, "choice": side}
+
+        # ---------------- SHAKE (폰 흔들기 배틀)
+        if key == "shake":
+            if atype != "shake":
+                return {"ok": False, "message": "폰을 흔들거나 버튼을 눌러 주세요."}
+            return self.shake_apply(r, cid, now, str(data.get("source") or ""))
 
         return {"ok": False, "message": "지원하지 않는 게임 동작입니다."}
 

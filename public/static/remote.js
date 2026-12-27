@@ -29,6 +29,12 @@
     if (diff === "상") return { name: "상", chip: "상 · 8색 10문제", label: "상 · 8색 10문제 (22초)", desc: "8색(하늘·분홍) + 매 문제 버튼 위치 섞임 · 10문제 · 22초 · 오답당 +2초." };
     return { name: "중", chip: "중 · 6색 8문제", label: "중 · 6색 8문제 (25초)", desc: "기본! 6색 모두 글자≠색 함정 · 8문제 · 25초 · 오답당 +1초." };
   }
+  const SHAKE_DIFFS = ["하", "중", "상"];
+  function shakeDiffInfo(diff) {
+    if (diff === "하") return { name: "하", chip: "하 · 자유 흔들기", label: "하 · 자유 흔들기 (언제든 +1)", desc: "타이머 동안 언제 흔들어도 +1! 처음·어린이 추천." };
+    if (diff === "상") return { name: "상", chip: "상 · 스피드 타이밍", label: "상 · 스피드 타이밍 (GO +1 · 피버 +2 · 멈춰 −2)", desc: "빠른 박자! 🟢 GO +1 · ⚡ 피버 +2 · 🔴 멈춰! −2(0 미만 없음)." };
+    return { name: "중", chip: "중 · 타이밍 흔들기", label: "중 · 타이밍 흔들기 (GO +1 · HOLD 0)", desc: "🟢 지금 흔들어!일 때만 +1 · 🟡 잠깐 멈춰!는 0." };
+  }
   let draft = {
     clicker: { duration: 10, clickerDifficulty: "중" },
     stroop: { stroopDifficulty: "중" },
@@ -36,6 +42,8 @@
     chosung: { chosung: "", hint: "", answer: "", category: "", level: "전체", deck: [], deckIndex: 0, duration: 15 },
     balloon: { duration: 30 },
     decibel: { duration: 15 },
+    minority: { category: "all", total: 7, duration: 10, deck: [], deckIndex: 0, question: "", a: "", b: "" },
+    shake: { duration: 15, shakeDifficulty: "중" },
   };
   try {
     const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
@@ -47,6 +55,7 @@
   } catch (e) { /* ignore */ }
   if (CLICKER_DIFFS.indexOf(draft.clicker.clickerDifficulty) < 0) draft.clicker.clickerDifficulty = "중";
   if (STROOP_DIFFS.indexOf(draft.stroop.stroopDifficulty) < 0) draft.stroop.stroopDifficulty = "중";
+  if (SHAKE_DIFFS.indexOf(draft.shake.shakeDifficulty) < 0) draft.shake.shakeDifficulty = "중";
   function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) {} }
 
   const els = {
@@ -276,7 +285,7 @@
     els.remoteTitle.textContent = st.title;
 
     // OX/초성 문제가 다음으로 넘어가면(자동/수동) 로컬 설정 덱 위치도 실행 중인 문제와 맞춥니다.
-    const roundSig = (st.round && !st.round.preview && (st.activeGame === "ox" || st.activeGame === "chosung"))
+    const roundSig = (st.round && !st.round.preview && (st.activeGame === "ox" || st.activeGame === "chosung" || st.activeGame === "minority"))
       ? st.activeGame + ":" + (st.round.startedAt || 0) : "";
     if (roundSig !== lastRoundSig) { lastRoundSig = roundSig; draftEditedSinceRound = false; }
     if (!draftEditedSinceRound && st.round && !st.round.preview) {
@@ -286,6 +295,9 @@
       } else if (st.activeGame === "chosung" && Q.chosungSyncDraftToRound && Q.chosungSyncDraftToRound(draft.chosung, st.round)) {
         saveDraft();
         if (lastCfgKey === "chosung") renderConfig("chosung");
+      } else if (st.activeGame === "minority" && Q.minoritySyncDraftToRound && Q.minoritySyncDraftToRound(draft.minority, st.round)) {
+        saveDraft();
+        if (lastCfgKey === "minority") renderConfig("minority");
       }
     }
 
@@ -330,6 +342,7 @@
     updateNowAndButtons();
     updateOxPointsControls();
     updateChosungPointsControls();
+    updateMinorityPointsControls();
     updateLivePanel();
     updateParticipantsPanel(st);
     renderMiniStage();
@@ -356,6 +369,29 @@
         <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
       </div>`;
     }).join("") : `<div class="opb-empty">아직 초성 포인트가 없어요. 빠른 정답 1위 +150P!</div>`;
+  }
+
+  function updateMinorityPointsControls() {
+    if (!state) return;
+    const roundsEl = document.getElementById("rmMinorityPointsRounds");
+    if (roundsEl) roundsEl.textContent = `이번 세트 ${Number(state.minorityRoundsPlayed) || 0}문제`;
+    const anBtn = document.getElementById("rmMinorityAutoNextBtn");
+    if (anBtn) {
+      const on = !!state.minorityAutoNext;
+      anBtn.textContent = `⏭️ 자동 다음 문제: ${on ? "ON" : "OFF"}`;
+      anBtn.classList.toggle("on", on);
+    }
+    const rowsEl = document.getElementById("rmMinorityPointsTopRows");
+    if (!rowsEl) return;
+    const ranking = (state.minorityRanking || []).slice(0, 5);
+    const any = ranking.some(function (x) { return Number(x.points || 0) > 0; });
+    rowsEl.innerHTML = any ? ranking.map(function (x, i) {
+      return `<div class="opb-row ${i === 0 ? "top" : ""}">
+        <span class="opb-rank">${i + 1}</span>
+        <span class="opb-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="opb-pts">${Number(x.points || 0)}<small>P</small></span>
+      </div>`;
+    }).join("") : `<div class="opb-empty">아직 소수결 포인트가 없어요. 소수파를 고르면 +100P!</div>`;
   }
 
   function updateOxPointsControls() {
@@ -391,7 +427,7 @@
 
     let phaseLabel = "IDLE";
     let phaseText = "대기 중";
-    let rnState = g ? "시작 버튼을 누르면 3초 카운트다운 후 시작합니다" : "아래 13개 게임 중 하나를 누르면 무대에 미리보기가 떠요";
+    let rnState = g ? "시작 버튼을 누르면 3초 카운트다운 후 시작합니다" : "아래 15개 게임 중 하나를 누르면 무대에 미리보기가 떠요";
     let timerText = "—";
     const now = serverNow();
 
@@ -424,6 +460,12 @@
         rnState = `📢 최고 ${top ? top.toFixed(1) + " dB" : "기록 대기"} · ${r.duration}초 라운드`;
       } else if (st.activeGame === "stroop") {
         rnState = `${rnState} · 🎨 난이도 ${r.stroopDifficulty || "중"} (${r.total || 8}문제)`;
+      } else if (st.activeGame === "minority") {
+        rnState = `${rnState} · 🤔 선택 ${r.answeredCount || 0}명 · ${r.deckPos ? r.deckPos + "/" + (r.deckTotal || 5) : "단일 문제"}`;
+      } else if (st.activeGame === "shake") {
+        const sc = Object.values(r.scores || {});
+        const topSc = sc.length ? Math.max.apply(null, sc) : 0;
+        rnState = `${rnState} · 🥤 난이도 ${r.shakeDifficulty || "중"} · 최고 ${topSc}점`;
       }
     } else if (st.phase === "ended") {
       phaseLabel = "ENDED"; phaseText = "종료";
@@ -448,7 +490,7 @@
     else if (st.phase === "ended") startLabel = "🔄 한 판 더 시작!";
     const qNext = quizNextInfo(st);
     if (qNext) startLabel = `▶ 다음 문제 (${qNext.pos}/${qNext.total})`;
-    else if (st.phase === "ended" && st.round && st.round.setComplete && (st.activeGame === "ox" || st.activeGame === "chosung")) {
+    else if (st.phase === "ended" && st.round && st.round.setComplete && (st.activeGame === "ox" || st.activeGame === "chosung" || st.activeGame === "minority")) {
       startLabel = "🔄 새 세트 시작!";
     }
     els.rmStart.textContent = startLabel;
@@ -963,6 +1005,58 @@
       return out;
     }
 
+    if (key === "minority") {
+      const revealed = !!r.revealed;
+      const counts = r.counts || { A: 0, B: 0 };
+      const ranking = (st.minorityRanking || []).slice(0, 5);
+      const anyPts = ranking.some(function (q) { return Number(q.points || 0) > 0; });
+      out.chips = [
+        { l: "문제", v: r.deckPos ? `${r.deckPos}/${r.deckTotal || 5}` : "단일", tone: "cyan" },
+        { l: "선택", v: `${r.answeredCount || 0}명`, tone: "yellow" },
+      ];
+      if (revealed) {
+        if (r.tie) out.chips.push({ l: "결과", v: "동점! 전원 +50P", tone: "pink" });
+        else if (r.unanimous) out.chips.push({ l: "결과", v: "전원 같은 선택 0P", tone: "pink" });
+        else out.chips.push({ l: "소수파", v: `${r.minoritySide || "?"} ${counts[r.minoritySide] || 0}명 +100P`, tone: "pink" });
+      }
+      const maxPts = Math.max(100, Number((ranking[0] || {}).points || 0));
+      if (anyPts || revealed) {
+        out.rows = ranking.map(function (q) {
+          const w = wm[q.clientId];
+          return mkRow(q.clientId, pm, `${Number(q.points || 0)}P`, {
+            name: q.name, team: q.team, bar: Math.min(100, (Number(q.points || 0) / maxPts) * 100), winner: !!w,
+          });
+        });
+      } else {
+        out.boardNote = "아직 소수결 포인트 기록이 없어요 — 소수파를 고르면 +100P!";
+      }
+      return out;
+    }
+
+    if (key === "shake") {
+      const scores = r.scores || {}, shakes = r.shakes || {}, bad = r.bad || {};
+      const list = entriesOf(scores).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        const p = pm[e.id];
+        return { cid: e.id, name: p.name, team: p.team, score: Number(e.v) || 0, shakes: Number(shakes[e.id]) || 0, bad: Number(bad[e.id]) || 0 };
+      }).sort(function (a, b) { return (b.score - a.score) || (b.shakes - a.shakes); });
+      const top = list[0];
+      const maxSc = Math.max(1, top ? top.score : 0);
+      out.chips = [
+        { l: "난이도", v: r.shakeDifficulty || "중", tone: "cyan" },
+        { l: "최고", v: top && top.score > 0 ? top.score + "점" : "—", tone: "yellow" },
+        { l: "흔들기 합계", v: list.reduce(function (a, x) { return a + x.shakes; }, 0) + "회", tone: "pink" },
+      ];
+      out.rows = list.slice(0, 5).map(function (x) {
+        const w = wm[x.cid];
+        return mkRow(x.cid, pm, `${x.score}점 · ${x.shakes}회${x.bad ? " · 🔴" + x.bad : ""}`, {
+          name: x.name, team: x.team, bar: Math.min(100, (x.score / maxSc) * 100), winner: !!w,
+        });
+      });
+      if (!out.rows.length) out.boardNote = "참가자가 없어요.";
+      else if (!(top && top.score > 0)) out.boardNote = "아직 흔들기 기록이 없어요 — 폰을 흔들거나 버튼을 눌러 보세요!";
+      return out;
+    }
+
     return out;
   }
 
@@ -1160,6 +1254,35 @@
       html += `<label class="field-label">📢 데시벨 배틀 시간 <b id="rmDecibelDurLabel" style="color:var(--yellow)">${draft.decibel.duration}초</b></label>` +
         durationHtml("rmDecibelDur", [10, 15, 20], draft.decibel.duration, 5, 60) +
         `<div class="config-note">최고 데시벨 <b>Top 5</b> 시상! <b>120 dB 상한 없음</b> — 큰 소리로 외치면 계속 올라가요!</div>`;
+    } else if (key === "minority") {
+      if (draft.minority.category !== "__custom__" && !Q.minorityDeckValid(draft.minority)) {
+        Q.minorityDrawAndApply(draft.minority, draft.minority.category || "all", draft.minority.total || 7);
+        saveDraft();
+      }
+      html += Q.minorityConfigHtml("rmMn", draft.minority);
+      html += `<div class="ox-points-box mn-points-box" id="rmMinorityPointsBox">
+          <div class="opb-head"><span class="opb-title">🏆 소수결 포인트 순위</span><span class="opb-meta" id="rmMinorityPointsRounds">이번 세트 0문제</span></div>
+          <div class="opb-rows" id="rmMinorityPointsTopRows"></div>
+          <div class="ox-autonext-row">
+            <button type="button" class="ox-autonext-toggle" id="rmMinorityAutoNextBtn">⏭️ 자동 다음 문제: ON</button>
+            <span class="ox-autonext-sub">선택 공개 후 5초 뒤 다음 문제로 자동 넘김</span>
+          </div>
+          <button type="button" class="btn yellow block opb-reset" id="rmMinorityResetPointsBtn">🔄 소수결 포인트 초기화 (새 세트 시작)</button>
+          <div class="small muted">적은 쪽(소수파)을 고른 사람만 <b>+100P</b> · 동점 전면 <b>+50P</b> · 한쪽에 몰리면 <b>0P</b> — <b>탈락 없이</b> 세트 끝까지!</div>
+        </div>`;
+    } else if (key === "shake") {
+      const sdiff = shakeDiffInfo(draft.shake.shakeDifficulty || "중");
+      html += `<label class="field-label">🥤 폰 흔들기 난이도 <b id="rmShakeDiffLabel" style="color:var(--yellow)">${escapeHtml(sdiff.label)}</b></label>
+        <div class="preset-row" id="rmShakeDiffRow">
+          ${SHAKE_DIFFS.map(function (d) {
+            const info = shakeDiffInfo(d);
+            return `<button type="button" class="preset-chip ${sdiff.name === d ? "active" : ""}" data-diff="${d}">${escapeHtml(info.chip)}</button>`;
+          }).join("")}
+        </div>
+        <div class="small muted" id="rmShakeDiffNote" style="margin-bottom:8px">${escapeHtml(sdiff.desc)}</div>`;
+      html += `<label class="field-label">🥤 폰 흔들기 시간 <b id="rmShakeDurLabel" style="color:var(--yellow)">${draft.shake.duration}초</b></label>` +
+        durationHtml("rmShakeDur", [10, 15, 30], draft.shake.duration, 5, 180) +
+        `<div class="config-note">🥤 하: 언제든 +1 · 중: 🟢 GO +1 / 🟡 HOLD 0 · 상: 🟢 +1 · ⚡ 피버 +2 · 🔴 멈춰!에서 흔들면 −2(0 미만 없음)! 무대와 폰 화면이 <b>같은 박자</b>로 표시됩니다.</div>`;
     } else if (key === "ox") {
       html += Q.oxConfigHtml("rmOx", draft.ox);
       html += `<button type="button" class="btn yellow block" id="rmRevealBtn" disabled>⭕❌ 정답 공개</button>`;
@@ -1232,6 +1355,40 @@
       });
     }
     if (key === "decibel") bindDuration("rmDecibelDur", draft.decibel, 5, 60, "rmDecibelDurLabel");
+    if (key === "minority") {
+      Q.bindMinorityConfig("rmMn", draft.minority, {
+        onEdit: function () { draftEditedSinceRound = true; saveDraft(); updateNowAndButtons(); },
+        onRerender: function () { draftEditedSinceRound = true; saveDraft(); renderConfig("minority"); },
+      });
+      const rmMnReset = document.getElementById("rmMinorityResetPointsBtn");
+      if (rmMnReset) rmMnReset.addEventListener("click", function () {
+        rt.rpc("minority:reset_points").then(function (res) {
+          toast(res.message || (res.ok ? "소수결 포인트를 초기화했어요." : "초기화 실패"), res.ok ? "ok" : "err");
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      const rmMnAuto = document.getElementById("rmMinorityAutoNextBtn");
+      if (rmMnAuto) rmMnAuto.addEventListener("click", function () {
+        rt.rpc("minority:set_auto_next", { enabled: !(state && state.minorityAutoNext) }).then(function (res) {
+          toast(res.message || (res.ok ? "자동 다음 문제 설정을 바꿨어요." : "변경 실패"), res.ok ? "ok" : "err", 1600);
+        }).catch(function (e) { toast(e.message, "err"); });
+      });
+      updateMinorityPointsControls();
+    }
+    if (key === "shake") {
+      bindDuration("rmShakeDur", draft.shake, 5, 180, "rmShakeDurLabel");
+      const sdRow = document.getElementById("rmShakeDiffRow");
+      if (sdRow) sdRow.querySelectorAll(".preset-chip").forEach(function (b) {
+        b.addEventListener("click", function () {
+          const diff = SHAKE_DIFFS.indexOf(b.dataset.diff) >= 0 ? b.dataset.diff : "중";
+          draft.shake.shakeDifficulty = diff;
+          sdRow.querySelectorAll(".preset-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+          const info = shakeDiffInfo(diff);
+          const lb = document.getElementById("rmShakeDiffLabel"); if (lb) lb.textContent = info.label;
+          const nt = document.getElementById("rmShakeDiffNote"); if (nt) nt.textContent = info.desc;
+          saveDraft(); toast(`폰 흔들기 난이도: ${info.label}`, "ok", 1100);
+        });
+      });
+    }
     if (key === "ox") {
       Q.bindOxConfig("rmOx", draft.ox, {
         onEdit: function () { draftEditedSinceRound = true; saveDraft(); updateNowAndButtons(); },
@@ -1288,7 +1445,7 @@
     if (!st || !st.round || st.round.preview) return null;
     if (draftEditedSinceRound) return null;   // 설정 패널에서 문제를 직접 고쳤으면 그 문제를 시작하도록 양보
     const key = st.activeGame;
-    if (key !== "ox" && key !== "chosung") return null;
+    if (key !== "ox" && key !== "chosung" && key !== "minority") return null;
     if (st.phase !== "ended" || st.round.key !== key || !st.round.deckTotal || !st.round.hasNext) return null;
     return { key: key, pos: Number(st.round.nextPos) || (Number(st.round.deckPos) + 1), total: Number(st.round.deckTotal) };
   }
@@ -1308,7 +1465,7 @@
     st = st || state;
     if (!st || !st.activeGame || !st.round || st.round.preview) return null;
     const key = st.activeGame;
-    if (key !== "ox" && key !== "chosung") return null;
+    if (key !== "ox" && key !== "chosung" && key !== "minority") return null;
     if (st.round.key !== key) return null;
     if (st.phase !== "playing" && st.phase !== "ended") return null;
     const r = st.round;
@@ -1329,6 +1486,11 @@
     if (key === "ox") {
       const fresh = Q.oxFreshSetCfg ? Q.oxFreshSetCfg(draft.ox, state && state.round) : null;
       if (fresh) { saveDraft(); if (lastCfgKey === "ox") renderConfig("ox"); }
+      return fresh;
+    }
+    if (key === "minority") {
+      const fresh = Q.minorityFreshSetCfg ? Q.minorityFreshSetCfg(draft.minority, state && state.round) : null;
+      if (fresh) { saveDraft(); if (lastCfgKey === "minority") renderConfig("minority"); }
       return fresh;
     }
     const fresh = Q.chosungFreshSetCfg ? Q.chosungFreshSetCfg(draft.chosung, state && state.round) : null;
@@ -1374,6 +1536,11 @@
     else if (key === "stroop") cfg = { stroopDifficulty: draft.stroop.stroopDifficulty || "중" };
     else if (key === "balloon") cfg = { duration: draft.balloon.duration };
     else if (key === "decibel") cfg = { duration: draft.decibel.duration };
+    else if (key === "shake") cfg = { duration: draft.shake.duration, shakeDifficulty: draft.shake.shakeDifficulty || "중" };
+    else if (key === "minority") {
+      const fresh = setDone ? freshQuizSetConfig("minority") : null;
+      cfg = fresh || Q.minorityRoundMeta(draft.minority);
+    }
     else if (key === "ox") {
       // 🏁 세트 완료 후 "새 세트 시작": 새 10문제 덱을 뽑아 1/10부터 다시 시작!
       const fresh = setDone ? freshQuizSetConfig("ox") : null;
@@ -1438,6 +1605,43 @@
         <b class="rms-fr-pts">${Number(x.points || 0)}P</b>
       </div>`;
     }).join("");
+  }
+
+  function minorityFinalRankHtml(st) {
+    const ranking = (st.minorityRanking || []).slice(0, 5);
+    if (!ranking.length) return `<div class="rms-empty">이번 세트에 참가한 사람이 없어요.</div>`;
+    return ranking.map(function (x, i) {
+      return `<div class="rms-fr-row ${i === 0 ? "top" : ""}">
+        <span class="rms-fr-rank">${i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i + 1)))}</span>
+        <span class="rms-fr-name">${x.demo ? "🤖 " : ""}${escapeHtml(x.name)}</span>
+        <span class="rms-fr-cnt">소수 승리 ${Number(x.correct || 0)}번</span>
+        <b class="rms-fr-pts">${Number(x.points || 0)}P</b>
+      </div>`;
+    }).join("");
+  }
+
+  // 🥤 흔들기 타이밍 큐 — 서버 startedAt 기준 결정적 스케줄
+  function shakeCueNow(r, now) {
+    const pattern = (r && r.pattern) || [];
+    const total = Number(r && r.patternTotalMs) || pattern.reduce(function (a, p) { return a + (Number(p.ms) || 0); }, 0);
+    if (!pattern.length || total <= 0) return null;
+    const start = Number(r.startedAt) || 0;
+    const ends = Number(r.endsAt) || 0;
+    if (now < start || now >= ends) return null;
+    const el = now - start;
+    const cyc = Math.floor(el / total) * total;
+    const off = el % total;
+    let acc = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const p = pattern[i];
+      const ms = Number(p.ms) || 0;
+      if (off < acc + ms) {
+        const s = start + cyc + acc;
+        return { k: p.k, s: s, e: s + ms };
+      }
+      acc += ms;
+    }
+    return null;
   }
 
   function miniStageHtml(st, r, g) {
@@ -1666,6 +1870,51 @@
         }).join("") : `<div class="rms-empty">아직 굴린 참가자가 없어요!</div>`}</div>`;
     }
 
+    if (key === "minority") {
+      const revealed = !!r.revealed;
+      const counts = r.counts || { A: 0, B: 0 };
+      const meta = `<span class="ox-cat-badge">${escapeHtml(r.category || "🤔 소수결")}</span>${r.deckPos ? `<span class="ox-deck-badge">${r.deckPos}/${r.deckTotal || 5} 문제</span>` : ""}`;
+      if (r.setComplete) {
+        return `${endRibbon}
+          <div class="rms-head-row"><span class="rms-title">🏆 소수결 최종 1~5등</span>${timer}</div>
+          <div class="rms-meta-line">🏁 ${r.deckTotal || 5}문제 세트 완료</div>
+          <div class="rms-final-rank">${minorityFinalRankHtml(st)}</div>
+          <div class="rms-setdone">🏁 ${r.deckTotal || 5}문제 세트 완료 · 🏆 소수결 최종 1~5등</div>`;
+      }
+      const clsA = revealed ? ((!r.tie && !r.unanimous && r.minoritySide === "A") ? "win" : (r.tie ? "tie" : (r.unanimous ? "same" : "lose"))) : "";
+      const clsB = revealed ? ((!r.tie && !r.unanimous && r.minoritySide === "B") ? "win" : (r.tie ? "tie" : (r.unanimous ? "same" : "lose"))) : "";
+      return `${endRibbon}
+        <div class="rms-head-row"><span class="rms-meta-row">${meta}</span>${timer}</div>
+        <div class="rms-mn-q">${escapeHtml(r.question || "")}</div>
+        <div class="rms-mn-split">
+          <div class="rms-mn-side a ${clsA}"><b>A</b><span>${escapeHtml(r.a || "")}</span><em>${revealed ? (counts.A || 0) + "명" : "🤫"}</em></div>
+          <div class="rms-mn-side b ${clsB}"><b>B</b><span>${escapeHtml(r.b || "")}</span><em>${revealed ? (counts.B || 0) + "명" : "🤫"}</em></div>
+        </div>
+        <div class="rms-meta-line">${revealed ? (r.tie ? "🤝 동점! 전원 +50P" : (r.unanimous ? "😅 전원 같은 선택 0P" : `🏆 소수파 ${r.minoritySide} +100P`)) : `선택 ${r.answeredCount || 0}명 · 공개 대기 중`}</div>
+        ${revealed && r.autoNextAt ? `<div class="rms-autonext">⏭️ 자동 다음 문제 <b data-at="${r.autoNextAt}">…</b>초 후</div>` : ""}
+        ${revealed && !r.autoNextAt && r.hasNext ? `<div class="rms-manualnext">▶ 다음 문제 대기 중 (${r.nextPos || ((r.deckPos || 0) + 1)}/${r.deckTotal || 5})</div>` : ""}`;
+    }
+
+    if (key === "shake") {
+      const diff = r.shakeDifficulty || "중";
+      const scores = r.scores || {}, shakes = r.shakes || {};
+      const pm = playerMap(st);
+      const list = entriesOf(scores).filter(function (e) { return !!pm[e.id]; }).map(function (e) {
+        return { name: pm[e.id].name, score: Number(e.v) || 0, shakes: Number(shakes[e.id]) || 0 };
+      }).sort(function (a, b) { return b.score - a.score; }).slice(0, 5);
+      const maxSc = Math.max(1, ...list.map(function (x) { return x.score; }));
+      return `${endRibbon}<div class="rms-head-row"><span class="rms-title">🥤 폰 흔들기 <small class="rms-diff">난이도 ${escapeHtml(diff)} · ${r.duration}초</small></span>${timer}</div>
+        <div class="rms-shake-cue" id="rmsShakeCue" data-diff="${diff}" data-cue="idle"><span id="rmsShakeCueTxt">${ended ? "🏁 종료" : (diff === "하" ? "🥤 자유롭게!" : "박자 준비…")}</span><div class="rms-shake-bar"><div id="rmsShakeFill"></div></div></div>
+        <div class="rms-bars">${list.length ? list.map(function (x, i) {
+          return `<div class="rms-bar-row">
+            <span class="rms-bar-rank">${i + 1}</span>
+            <span class="rms-bar-name">${escapeHtml(x.name)}</span>
+            <div class="rms-bar-track"><div class="rms-bar-fill yellow" style="width:${Math.max(3, Math.round(x.score / maxSc * 100))}%"></div></div>
+            <b class="rms-bar-val">${x.score}점</b>
+          </div>`;
+        }).join("") : `<div class="rms-empty">아직 흔들기 기록이 없어요!</div>`}</div>`;
+    }
+
     return `${endRibbon}<div class="rms-head-row"><span class="rms-title">${g.icon} ${escapeHtml(g.name)}</span>${timer}</div>
       <div class="rms-empty">${ended ? "라운드가 종료됐어요." : "진행 중…"}</div>`;
   }
@@ -1757,6 +2006,31 @@
         }
         if (prog != null) el.style.left = Math.min(100, Math.max(0, prog)) + "%";
       });
+    }
+    // 🥤 흔들기 큐를 미니 무대에도 실시간 반영
+    if (st.activeGame === "shake" && st.phase === "playing") {
+      const txt = document.getElementById("rmsShakeCueTxt");
+      const fill = document.getElementById("rmsShakeFill");
+      const box = document.getElementById("rmsShakeCue");
+      if (txt && fill && box) {
+        const diff = r.shakeDifficulty || "중";
+        const now = serverNow();
+        if (diff === "하") {
+          txt.textContent = "🥤 자유롭게 흔드세요!";
+          box.dataset.cue = "free";
+          const span = Math.max(1, r.endsAt - r.startedAt);
+          fill.style.width = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100)) + "%";
+        } else {
+          const cue = shakeCueNow(r, now);
+          if (cue) {
+            const lb = { go: "🟢 지금 흔들어! +1", hold: "🟡 잠깐 멈춰! 0", fever: "⚡ 피버! +2", freeze: "🔴 멈춰! −2" };
+            txt.textContent = lb[cue.k] || "…";
+            box.dataset.cue = cue.k;
+            const span = Math.max(1, cue.e - cue.s);
+            fill.style.width = Math.max(0, Math.min(100, ((now - cue.s) / span) * 100)) + "%";
+          }
+        }
+      }
     }
   }
 
