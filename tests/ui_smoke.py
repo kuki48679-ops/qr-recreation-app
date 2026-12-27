@@ -1625,52 +1625,120 @@ def main():
             aud.wait_for_selector("#btnShakeTap", timeout=3000)
             aud.wait_for_function("document.body.classList.contains('aud-game-mode')", timeout=1500)
             # 🟢 GO 큐: 무대·폰·리모컨 미니 무대가 같은 박자 (GO 박자 초반을 기다려 점수 탭까지 여유 확보)
-            host.wait_for_function("""() => { const h = document.getElementById('gsShakeHero'); const f = document.getElementById('gsShakeBeatFill'); if (!h || h.dataset.cue !== 'go' || !f) return false; return parseFloat(f.style.width || '0') < 15; }""", timeout=5500)
+            host.wait_for_function("""() => { const h = document.getElementById('gsShakeHero'); const f = document.getElementById('gsShakeBeatFill'); if (!h || h.dataset.cue !== 'go' || !f) return false; return parseFloat(f.style.width || '0') < 55; }""", timeout=5500)
             assert "지금 흔들어" in host.locator("#gsShakeCue").inner_text(), host.locator("#gsShakeCue").inner_text()
             aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'go'", timeout=1500)
             assert "지금 흔들어" in aud.locator("#audShakeCue").inner_text(), aud.locator("#audShakeCue").inner_text()
             remote.wait_for_function("document.getElementById('rmsShakeCue')?.dataset.cue === 'go'", timeout=1500)
             assert "흔들어" in remote.locator("#rmsShakeCueTxt").inner_text()
-            host.wait_for_timeout(180)
+            host.wait_for_function("document.getElementById('gsShakeArena')?.dataset.cue === 'go'", timeout=1200)
+            # GO 중 터치 폴백 버튼을 일정 간격(115ms, 서버 디바운스 110ms)으로 연타해 TOP 5 경쟁자들을 앞선다
+            # (브라우저 안에서 예약 실행되므로 검증·스크린샷과 병행되어 GO 박자 안에 점수가 쌓인다)
+            aud.evaluate("""() => {
+              const btn = document.getElementById('btnShakeTap');
+              let n = 0;
+              const t = setInterval(() => {
+                btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                n += 1;
+                if (n >= 16) clearInterval(t);
+              }, 115);
+            }""")
+            # 🏁 TOP 5 달리기 트랙: 5개 레인 · 주자 SVG · 이름/점수 · 달리기 모션(running) · left transition
+            assert host.locator(".shake-lane:not(.empty)").count() == 5, f"shake track should show 5 lanes: {host.locator('.shake-lane').count()}"
+            assert host.locator(".shake-lane:not(.empty) .shake-runner .runner-svg").count() == 5, "each lane should have a runner sprite"
+            for lane_txt in host.locator(".shake-lane:not(.empty)").all_inner_texts():
+                assert "점" in lane_txt, f"shake lane should show live score: {lane_txt}"
+            host_anim = host.evaluate("""() => {
+              const lane = document.querySelector('.shake-lane:not(.empty)');
+              const lf = lane.querySelector('.rs-leg-front'), lb = lane.querySelector('.rs-leg-back');
+              const run = lane.querySelector('.shake-runner');
+              const cs = getComputedStyle(lf), rs = getComputedStyle(run);
+              return { name: cs.animationName, play: cs.animationPlayState, back: getComputedStyle(lb).animationName,
+                       trans: rs.transitionProperty, transDur: rs.transitionDuration, runnerW: run.getBoundingClientRect().width };
+            }""")
+            assert host_anim["name"] == "shakeLegA" and host_anim["back"] == "shakeLegB" and host_anim["play"] == "running", f"runner stride animation should run during GO: {host_anim}"
+            assert "left" in host_anim["trans"] and host_anim["runnerW"] >= 18, f"runner should animate & transition along the track: {host_anim}"
+            host.wait_for_timeout(60)
             host.screenshot(path=str(SHOTS / "host-shake-playing-mid.png"))
+            aud.wait_for_function("parseInt(document.getElementById('audShakeScore')?.textContent || '0', 10) >= 8", timeout=2500)
+            host.wait_for_function("""() => { const lanes = Array.from(document.querySelectorAll('.shake-lane:not(.empty)')); const me = lanes.find(r => (r.querySelector('.shake-lane-name')?.textContent || '').includes('UI테스터')); return me && parseInt(me.querySelector('.sls-num')?.textContent || '0', 10) >= 2; }""", timeout=3500)
+            host.wait_for_timeout(280)  # 추월 left transition 반영 대기
+            # 스크린샷은 반드시 GO 박자(주자들이 달리는 순간)에 찍는다 — 박자가 넘어갔으면 다음 GO까지 대기
+            host.wait_for_function("document.getElementById('gsShakeArena')?.dataset.cue === 'go'", timeout=5600)
+            track_geo = host.evaluate("""() => {
+              const lanes = Array.from(document.querySelectorAll('.shake-lane:not(.empty)'));
+              const geo = lanes.map(l => { const run = l.querySelector('.shake-runner'), road = l.querySelector('.shake-road'); const rr = run.getBoundingClientRect(), rd = road.getBoundingClientRect();
+                return { name: (l.querySelector('.shake-lane-name')?.textContent || ''), num: parseInt(l.querySelector('.sls-num')?.textContent || '0', 10), styleLeft: parseFloat(run.style.left), pct: (rr.left + rr.width / 2 - rd.left) / rd.width * 100, insideRoad: rr.left >= rd.left - 1 && rr.right <= rd.right + 1 }; });
+              return { geo, cue: document.getElementById('gsShakeArena')?.dataset.cue };
+            }""")
+            me_geo = next((g for g in track_geo["geo"] if "UI테스터" in g["name"]), None)
+            assert me_geo and me_geo["num"] >= 2 and me_geo["styleLeft"] > 2.5 and me_geo["pct"] > 3, f"UI테스터 runner should advance along the lane: {track_geo}"
+            assert all(2.0 <= g["styleLeft"] <= 95.01 for g in track_geo["geo"]), f"runner progress must stay inside the track (no overflow): {track_geo}"
+            assert all(g["insideRoad"] for g in track_geo["geo"]), f"runner should stay within its road: {track_geo}"
+            assert track_geo["cue"] == "go", f"expected GO cue for runner screenshot: {track_geo}"
+            host.screenshot(path=str(SHOTS / "host-shake-playing-run.png"))
             aud.screenshot(path=str(SHOTS / "audience-shake-playing-390.png"))
-            # GO 중 터치 폴백 버튼으로 점수 획득
-            for _ in range(4):
-                aud.locator("#btnShakeTap").tap()
-                time.sleep(0.13)
-            aud.wait_for_function("parseInt(document.getElementById('audShakeScore')?.textContent || '0', 10) >= 2", timeout=2500)
-            aud.wait_for_timeout(420)  # 마지막 탭 응답까지 반영 대기
-            go_score = int(aud.locator("#audShakeScore").inner_text())
-            assert go_score >= 2, f"GO shake score too low: {go_score}"
-            host.wait_for_function("""() => { const rows = Array.from(document.querySelectorAll('.shake-row')); const me = rows.find(r => r.textContent.includes('UI테스터')); return me && parseInt(me.querySelector('.srv')?.textContent || '0', 10) >= 2; }""", timeout=3000)
-            # 🟡 HOLD 큐: 흔들어도 0점 (점수 변화 없음) — HOLD 박자 초반을 기다려 탭이 HOLD 안에 들어오게
+            # 🟡 HOLD 큐: 주자는 달리기를 멈추고 브레이크(스키드) 표시 · 흔들어도 0점 (점수 변화 없음)
             host.wait_for_function("""() => { const h = document.getElementById('gsShakeHero'); const f = document.getElementById('gsShakeBeatFill'); if (!h || h.dataset.cue !== 'hold' || !f) return false; return parseFloat(f.style.width || '0') < 25; }""", timeout=6000)
+            host.wait_for_function("document.getElementById('gsShakeArena')?.dataset.cue === 'hold'", timeout=1200)
+            host.wait_for_function("(() => { const lane = document.querySelector('.shake-lane:not(.empty)'); const b = lane && lane.querySelector('.runner-brake'); return !!b && parseFloat(getComputedStyle(b).opacity) > 0.5; })()", timeout=1000)
+            hold_anim = host.evaluate("""() => {
+              const lane = document.querySelector('.shake-lane:not(.empty)');
+              const lf = lane.querySelector('.rs-leg-front'), brake = lane.querySelector('.runner-brake');
+              return { play: getComputedStyle(lf).animationPlayState, brake: parseFloat(getComputedStyle(brake).opacity) };
+            }""")
+            assert hold_anim["play"] == "paused" and hold_anim["brake"] > 0.5, f"runners should pause & brake during HOLD: {hold_anim}"
             aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'hold'", timeout=1500)
             hold_txt = aud.locator("#audShakeCue").inner_text()
             assert "잠깐 멈춰" in hold_txt or "잠깐" in hold_txt or "지금은 0" in hold_txt, f"aud HOLD cue text wrong: {hold_txt}"
+            go_score = int(aud.locator("#audShakeScore").inner_text())
+            assert go_score >= 8, f"GO shake score too low: {go_score}"
             aud.locator("#btnShakeTap").tap()
             aud.wait_for_timeout(320)
             assert int(aud.locator("#audShakeScore").inner_text()) == go_score, "HOLD shake must not change score: before=%s after=%s cue=%s" % (go_score, aud.locator("#audShakeScore").inner_text(), aud.evaluate("document.getElementById('audShakeCueBox')?.dataset.cue"))
             assert "잠깐" in aud.locator("#audShakeFeedback").inner_text(), aud.locator("#audShakeFeedback").inner_text()
-            assert host.evaluate("(() => { const r = document.querySelector('.shake-rows'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake rows overflow board at 1440x900"
+            assert host.evaluate("(() => { const r = document.querySelector('.shake-lanes'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake lanes overflow track at 1440x900"
             host.set_viewport_size({"width": 1280, "height": 720}); host.wait_for_timeout(250)
             ffit = host_stage_fit(host, ".game-stage[data-game='shake'] .gs-body")
             assert ffit and not ffit["out"], f"host shake stage clipped at 1280x720: {ffit}"
-            assert host.evaluate("(() => { const r = document.querySelector('.shake-rows'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake rows overflow board at 1280x720"
+            assert host.evaluate("(() => { const r = document.querySelector('.shake-lanes'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake lanes overflow track at 1280x720"
             host.set_viewport_size({"width": 1280, "height": 600}); host.wait_for_timeout(250)
             ffit = host_stage_fit(host, ".game-stage[data-game='shake'] .gs-body")
             assert ffit and not ffit["out"], f"host shake stage clipped at 1280x600: {ffit}"
-            assert host.evaluate("(() => { const r = document.querySelector('.shake-rows'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake rows overflow board at 1280x600"
+            assert host.evaluate("(() => { const r = document.querySelector('.shake-lanes'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), "host shake lanes overflow track at 1280x600"
             host.set_viewport_size({"width": 1440, "height": 900}); host.wait_for_timeout(200)
             remote.click("#rmStop")
             host.wait_for_selector(".game-stage.gs-ended[data-game='shake']", timeout=4000)
-            host.wait_for_function("document.querySelectorAll('.winners-strip .winner-pill').length >= 1", timeout=3000)
-            ws_txt = host.locator(".winners-strip").inner_text()
-            assert "점" in ws_txt and "흔들기" in ws_txt, f"shake winners strip should show score & shakes: {ws_txt}"
+            # 🏁 ended: 최종 TOP 5가 결승선 통과 — 메달·이름·점수·흔들기 횟수 + 피니시 모션
+            host.wait_for_function("document.querySelectorAll('.shake-lane.ended').length >= 1", timeout=3000)
+            host.wait_for_timeout(760)  # 결승선 돌파 스퍼트 transition 완료 대기
+            end_txt = host.locator("#gsShakeLanes").inner_text()
+            assert "🥇" in end_txt and "점" in end_txt and "흔들기" in end_txt and "회" in end_txt, f"shake ended track should show medals, scores & shake counts: {end_txt}"
+            medals = host.locator(".shake-lane.ended .shake-lane-medal").all_inner_texts()
+            assert medals and medals[0] == "🥇" and len(medals) <= 5 and all(m in ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"] for m in medals), f"shake ended medals wrong: {medals}"
+            finish = host.evaluate("""() => {
+              const lanes = Array.from(document.querySelectorAll('.shake-lane.ended'));
+              const runs = lanes.map(l => { const run = l.querySelector('.shake-runner'); const rr = run.getBoundingClientRect(), rd = l.querySelector('.shake-road').getBoundingClientRect();
+                return { finished: run.classList.contains('finished'), styleLeft: parseFloat(run.style.left), pct: (rr.left + rr.width / 2 - rd.left) / rd.width * 100, insideRoad: rr.left >= rd.left - 1 && rr.right <= rd.right + 1 }; });
+              const inner = document.querySelector('.shake-lane.ended .runner-inner');
+              return { count: lanes.length, runs, anim: getComputedStyle(inner).animationName, cue: document.getElementById('gsShakeArena')?.dataset.cue };
+            }""")
+            assert finish["count"] >= 1 and finish["cue"] == "ended" and finish["anim"] == "shakeFinishJump", f"shake finish animation missing: {finish}"
+            assert all(r["finished"] and r["styleLeft"] >= 90 and r["pct"] >= 88 and r["insideRoad"] for r in finish["runs"]), f"final runners should cross the finish line: {finish}"
+            sum_txt = host.locator(".gs-summary").inner_text()
+            assert "폰 흔들기 종료" in sum_txt and "점" in sum_txt and "흔들기" in sum_txt, f"shake summary wrong: {sum_txt}"
             aud.wait_for_selector("#audMyRank", timeout=3000)
             sh_rank = aud.locator("#audMyRank").inner_text()
             assert "내 등수" in sh_rank and "명" in sh_rank and "점" in sh_rank, f"shake own rank card wrong: {sh_rank}"
-            # 난이도 상 — 빠른 스피드 타이밍(GO/FEVER/FREEZE) 큐가 무대·폰에 동기화
+            for vw, vh in ((1280, 720), (1280, 600), (1440, 900), (1920, 1080)):
+                host.set_viewport_size({"width": vw, "height": vh}); host.wait_for_timeout(280)
+                ffit = host_stage_fit(host, ".game-stage[data-game='shake'] .gs-body")
+                assert ffit and not ffit["out"], f"host shake ended clipped at {vw}x{vh}: {ffit}"
+                assert host.evaluate("(() => { const r = document.querySelector('.shake-lanes'); return !r || r.scrollHeight <= r.clientHeight + 1; })()"), f"host shake ended lanes overflow at {vw}x{vh}"
+                if (vw, vh) == (1280, 720):
+                    host.screenshot(path=str(SHOTS / "host-shake-ended-run.png"))
+            host.set_viewport_size({"width": 1440, "height": 900}); host.wait_for_timeout(200)
+            # 난이도 상 — 빠른 스피드 타이밍(GO/FEVER/FREEZE) 큐가 무대·폰에 동기화 + 피버 때 주자 가속
             remote.click('#rmShakeDiffRow .preset-chip[data-diff="상"]')
             remote.wait_for_function("document.querySelector('#rmShakeDiffLabel').textContent.includes('스피드')", timeout=2000)
             remote.click('#rmShakeDurPresets .preset-chip[data-sec="10"]')
@@ -1680,12 +1748,19 @@ def main():
             host.wait_for_selector("#countdownOverlay", state="hidden", timeout=6500)
             aud.wait_for_selector("#btnShakeTap", timeout=3000)
             host.wait_for_function("document.getElementById('gsShakeHero')?.dataset.cue === 'fever'", timeout=5000)
+            host.wait_for_function("document.getElementById('gsShakeArena')?.dataset.cue === 'fever'", timeout=1200)
+            fever_anim = host.evaluate("""() => { const lane = document.querySelector('.shake-lane:not(.empty)'); const lf = lane.querySelector('.rs-leg-front'); const cs = getComputedStyle(lf); return { play: cs.animationPlayState, dur: parseFloat(cs.animationDuration) }; }""")
+            assert fever_anim["play"] == "running" and fever_anim["dur"] <= 0.21, f"runners should speed up during FEVER: {fever_anim}"
             aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'fever'", timeout=1200)
             ht = host.locator("#gsShakeCue").inner_text()
             at = aud.locator("#audShakeCue").inner_text()
             assert "피버" in ht and "피버" in at, f"상 피버 cue text mismatch host={ht} aud={at}"
             host.screenshot(path=str(SHOTS / "host-shake-speed-cue.png"))
             host.wait_for_function("document.getElementById('gsShakeHero')?.dataset.cue === 'freeze'", timeout=2600)
+            host.wait_for_function("document.getElementById('gsShakeArena')?.dataset.cue === 'freeze'", timeout=1200)
+            host.wait_for_function("(() => { const lane = document.querySelector('.shake-lane:not(.empty)'); const b = lane && lane.querySelector('.runner-brake'); return !!b && parseFloat(getComputedStyle(b).opacity) > 0.5; })()", timeout=1000)
+            freeze_anim = host.evaluate("""() => { const lane = document.querySelector('.shake-lane:not(.empty)'); const lf = lane.querySelector('.rs-leg-front'); const brake = lane.querySelector('.runner-brake'); return { play: getComputedStyle(lf).animationPlayState, brake: parseFloat(getComputedStyle(brake).opacity) }; }""")
+            assert freeze_anim["play"] == "paused" and freeze_anim["brake"] > 0.5, f"runners should freeze/brake during FREEZE: {freeze_anim}"
             aud.wait_for_function("document.getElementById('audShakeCueBox')?.dataset.cue === 'freeze'", timeout=1200)
             ht = host.locator("#gsShakeCue").inner_text()
             at = aud.locator("#audShakeCue").inner_text()

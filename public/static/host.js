@@ -25,6 +25,9 @@
   let lottoRaf = 0;
   let lottoCanvasState = null;
   let stageHtmlCache = "";
+  // 🥤 폰 흔들기 무대 — TOP 5 달리기 트랙. 점수 브로드캐스트마다 무대 전체를 다시 그리지 않고
+  //   주자 DOM 을 유지한 채 위치·점수만 패치해 CSS 달리기 모션과 추월 transition 이 끊기지 않게 한다.
+  const shakeStage = { sig: "", lanes: [null, null, null, null, null], prev: {} };
 
   // Countdown & local ticker state
   let lastCdNum = null;
@@ -1338,6 +1341,7 @@
     if (round.key === "decibel" || round.key === "lucky") return ""; // rendered inside the main stage body
     if (round.key === "ox" || round.key === "chosung") return ""; // 1~5등은 무대 안 포인트 순위 보드(#gsOxRankBoard/#gsChosungRankBoard)가 표시
     if (round.key === "minority") return ""; // 1~5등은 무대 안 소수결 포인트 보드(#gsMinorityRankBoard)가 표시
+    if (round.key === "shake") return ""; // 1~5등은 무대 안 TOP 5 달리기 트랙 결승선 결과가 표시
     if ((round.key === "kart" || round.key === "balloon") && round.winningTeam && round.winners.length > 3) {
       const names = round.winners.map(function (w) { return w.name; });
       return `<div class="winners-strip">
@@ -1460,9 +1464,261 @@
     return null;
   }
 
+  // ------------------------------------------------------------------ 🥤 폰 흔들기 TOP 5 달리기 트랙
+  const SHAKE_RUNNER_ART = `<span class="runner-speed" aria-hidden="true"><i></i><i></i><i></i></span>` +
+    `<div class="runner-inner"><svg class="runner-svg" viewBox="0 0 64 64" aria-hidden="true">` +
+      `<ellipse class="rs-shadow" cx="31" cy="59" rx="14" ry="2.6"></ellipse>` +
+      `<g class="rs-arm rs-arm-back"><path d="M34 26 L24 30 L17 25"></path></g>` +
+      `<g class="rs-leg rs-leg-back"><path d="M29 38 L19 47 L10 49"></path></g>` +
+      `<g class="rs-leg rs-leg-front"><path d="M30 38 L41 46 L46 57"></path></g>` +
+      `<path class="rs-torso" d="M38 24 L30 39"></path>` +
+      `<circle class="rs-head" cx="41" cy="15" r="7"></circle>` +
+      `<path class="rs-band" d="M33 13 Q41 7 49 13"></path>` +
+      `<g class="rs-arm rs-arm-front"><path d="M38 25 L48 29 L55 23"></path></g>` +
+    `</svg></div>` +
+    `<span class="runner-dust" aria-hidden="true"><i></i><i></i><i></i></span>` +
+    `<span class="runner-brake" aria-hidden="true"><i></i><i></i><i></i></span>`;
+
+  function shakeEntries(st, r) {
+    const scores = r.scores || {}, shakes = r.shakes || {}, bad = r.bad || {};
+    const pm = {};
+    (st.players || []).forEach(function (p) { pm[p.id] = p; });
+    const list = Object.keys(scores).map(function (cid) {
+      const p = pm[cid];
+      return {
+        id: cid, name: p ? p.name : "참가자", demo: !!(p && p.demo),
+        score: Number(scores[cid]) || 0, shakes: Number(shakes[cid]) || 0, bad: Number(bad[cid]) || 0,
+      };
+    });
+    list.sort(function (a, b) {
+      return (b.score - a.score) || (b.shakes - a.shakes) || String(a.id).localeCompare(String(b.id));
+    });
+    return list;
+  }
+
+  function shakeLaneProgress(score, maxScore) {
+    const ratio = Math.max(0, Math.min(1, (Number(score) || 0) / Math.max(1, Number(maxScore) || 0)));
+    return { left: 2 + ratio * 93, fill: ratio * 100 };
+  }
+
+  function shakePlayLaneHtml(e, rankIdx, leftPct, fillPct) {
+    return `<div class="shake-lane-info">
+        <span class="shake-lane-rank">${rankIdx + 1}</span>
+        <span class="shake-lane-name">${e.demo ? "🤖 " : ""}${escapeHtml(e.name)}</span>
+        <span class="shake-lane-score"><b class="sls-num">${e.score}</b>점</span>
+        <span class="shake-lane-shakes">🥤 ${e.shakes}</span>
+      </div>
+      <div class="shake-road">
+        <div class="shake-road-fill" style="width:${fillPct.toFixed(1)}%"></div>
+        <span class="shake-finish-band" aria-hidden="true"></span>
+        <div class="shake-runner" style="left:${leftPct.toFixed(2)}%">${SHAKE_RUNNER_ART}</div>
+      </div>`;
+  }
+
+  function shakeEndedLaneHtml(w, i) {
+    const medal = i === 0 ? "🥇" : (i === 1 ? "🥈" : (i === 2 ? "🥉" : (i === 3 ? "4️⃣" : "5️⃣")));
+    return `<div class="shake-lane-info">
+        <span class="shake-lane-medal">${medal}</span>
+        <span class="shake-lane-name">${w.demo ? "🤖 " : ""}${escapeHtml(w.name || "참가자")}</span>
+        <span class="shake-lane-score"><b class="sls-num">${w.score}</b>점</span>
+        <span class="shake-lane-shakes">🥤 흔들기 ${w.shakes}회</span>
+        ${w.bad ? `<span class="shake-lane-bad">🔴 ${w.bad}</span>` : ""}
+      </div>
+      <div class="shake-road ended">
+        <div class="shake-road-fill" style="width:100%"></div>
+        <span class="shake-finish-band" aria-hidden="true"></span>
+        <div class="shake-runner finished" style="left:84%"><span class="runner-spark s1" aria-hidden="true">✨</span><span class="runner-spark s2" aria-hidden="true">🎉</span>${SHAKE_RUNNER_ART}</div>
+      </div>`;
+  }
+
+  function shakePlayingBody(st, r, now) {
+    const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
+    const info = shakeDiffInfo(diff);
+    const entries = shakeEntries(st, r);
+    const top5 = entries.slice(0, 5);
+    const top = entries[0] || { score: 0, name: "—" };
+    const maxScore = Math.max(1, top.score || 0);
+    const cueLabels = {
+      go: ["🟢 지금 흔들어!", "흔들면 +1!"],
+      hold: ["🟡 잠깐 멈춰!", "지금은 0점 — 잠시 쉬어요"],
+      fever: ["⚡ 피버 타임! 2배!", "흔들면 +2!!"],
+      freeze: ["🔴 멈춰! (FREEZE)", "흔들면 −2! 꼭 멈추세요!"],
+    };
+    let heroCue = "ready", heroLabel = "박자 준비…", heroSub = "무대와 폰 화면의 같은 박자에 맞춰!", heroFill = 0;
+    if (st.phase === "countdown") {
+      heroLabel = diff === "하" ? "🥤 자유롭게 흔드세요!" : "곧 시작! 박자를 맞춰요!";
+      heroSub = "3 → 2 → 1 → START!";
+    } else if (diff === "하") {
+      heroCue = "free"; heroLabel = "🥤 자유롭게 흔드세요!"; heroSub = "언제 흔들어도 +1!";
+      const span = Math.max(1, r.endsAt - r.startedAt);
+      heroFill = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100));
+    } else {
+      const cueNow = shakeCueNow(r, now);
+      if (cueNow) {
+        heroCue = cueNow.k;
+        const lb = cueLabels[cueNow.k] || ["…", ""];
+        heroLabel = lb[0]; heroSub = lb[1];
+        const span = Math.max(1, cueNow.e - cueNow.s);
+        heroFill = Math.max(0, Math.min(100, ((now - cueNow.s) / span) * 100));
+      }
+    }
+    // 레인 고정 배정 — 진행 중에는 주자 DOM 을 유지해 달리기 모션·추월 transition 이 끊기지 않는다.
+    shakeStage.lanes = [null, null, null, null, null];
+    shakeStage.prev = {};
+    top5.forEach(function (e, i) { shakeStage.lanes[i] = e.id; shakeStage.prev[e.id] = e.score; });
+    const lanesHtml = shakeStage.lanes.map(function (cid, li) {
+      const e = cid ? top5.find(function (x) { return x.id === cid; }) : null;
+      if (!e) return `<div class="shake-lane empty" data-lane="${li}" data-cid=""></div>`;
+      const rankIdx = top5.indexOf(e);
+      const prog = shakeLaneProgress(e.score, maxScore);
+      return `<div class="shake-lane ${rankIdx === 0 ? "leader" : ""}" data-lane="${li}" data-cid="${escapeHtml(String(cid))}">${shakePlayLaneHtml(e, rankIdx, prog.left, prog.fill)}</div>`;
+    }).join("");
+    return `<div class="shake-arena" id="gsShakeArena" data-cue="${heroCue}" data-diff="${diff}">
+        <div class="shake-hero" id="gsShakeHero" data-diff="${diff}" data-cue="${heroCue}">
+          <div class="shake-cue-badge" id="gsShakeCue">${heroLabel}</div>
+          <div class="shake-hero-side">
+            <div class="shake-cue-sub" id="gsShakeCueSub">${heroSub}</div>
+            <div class="shake-beat-bar"><div class="shake-beat-fill" id="gsShakeBeatFill" style="width:${heroFill.toFixed(1)}%"></div></div>
+          </div>
+        </div>
+        <div class="shake-race-head">
+          <span class="sr-title">🏁 실시간 TOP 5 레이스</span>
+          <span class="sr-meta">🎯 난이도 ${escapeHtml(info.name)} · ⏱ ${r.duration}초 · 최고 <b id="gsShakeTopScore">${top.score || 0}</b>점 · <span id="gsShakeTopName">${escapeHtml(top.name || "—")}</span></span>
+        </div>
+        <div class="shake-race" id="gsShakeRace"><div class="shake-lanes" id="gsShakeLanes">${lanesHtml}</div></div>
+      </div>`;
+  }
+
+  function shakeEndedBody(st, r, now) {
+    const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
+    const pm = {};
+    (st.players || []).forEach(function (p) { pm[p.id] = p; });
+    const winners = (r.winners || []).slice(0, 5).map(function (w) {
+      const p = pm[w.clientId];
+      return {
+        id: w.clientId, name: w.name, demo: !!(p && p.demo),
+        score: Number(w.score) || 0, shakes: Number(w.shakes) || 0, bad: Number(w.bad) || 0,
+      };
+    });
+    const totalShakes = winners.reduce(function (a, w) { return a + w.shakes; }, 0);
+    const lanesHtml = winners.length
+      ? winners.map(function (w, i) {
+          return `<div class="shake-lane ended ${i === 0 ? "champion" : ""}" data-lane="${i}" data-cid="${escapeHtml(String(w.id))}">${shakeEndedLaneHtml(w, i)}</div>`;
+        }).join("")
+      : `<div class="shake-race-empty">😅 아무도 흔들지 않았어요!<small>다음에는 폰을 흔들어 점수를 쌓아 보세요!</small></div>`;
+    const title = winners.length > 1 ? `🏁 결승선 통과! 최종 1~${winners.length}등` : "🏁 결승선 통과!";
+    return `<div class="shake-arena ended" id="gsShakeArena" data-cue="ended" data-diff="${diff}">
+        <div class="shake-race-head ended">
+          <span class="sr-title">${title}</span>
+          <span class="sr-meta">🎯 난이도 ${escapeHtml(diff)} · ⏱ ${r.duration}초${winners.length ? ` · 🥤 흔들기 합계 ${totalShakes}회` : ""}</span>
+        </div>
+        <div class="shake-race" id="gsShakeRace"><div class="shake-lanes" id="gsShakeLanes">${lanesHtml}</div></div>
+      </div>`;
+  }
+
+  function shakePulseLane(laneEl) {
+    if (laneEl._pulseTimer) clearTimeout(laneEl._pulseTimer);
+    laneEl.classList.remove("gain");
+    void laneEl.offsetWidth;
+    laneEl.classList.add("gain");
+    laneEl._pulseTimer = setTimeout(function () { laneEl.classList.remove("gain"); laneEl._pulseTimer = 0; }, 520);
+  }
+
+  function patchShakePlaying(st, r) {
+    const lanesEl = document.getElementById("gsShakeLanes");
+    if (!lanesEl) return;
+    const entries = shakeEntries(st, r);
+    const top5 = entries.slice(0, 5);
+    const topIds = top5.map(function (e) { return e.id; });
+    const lanes = shakeStage.lanes;
+    for (let i = 0; i < 5; i += 1) {
+      if (lanes[i] && topIds.indexOf(lanes[i]) < 0) lanes[i] = null;
+    }
+    top5.forEach(function (e) {
+      if (lanes.indexOf(e.id) >= 0) return;
+      let li = lanes.indexOf(null);
+      if (li < 0) li = 4;
+      lanes[li] = e.id;
+    });
+    Object.keys(shakeStage.prev).forEach(function (cid) { if (topIds.indexOf(cid) < 0) delete shakeStage.prev[cid]; });
+    const top = top5[0] || { score: 0, name: "—" };
+    const maxScore = Math.max(1, top.score || 0);
+    const topScoreEl = document.getElementById("gsShakeTopScore");
+    if (topScoreEl && topScoreEl.textContent !== String(top.score || 0)) topScoreEl.textContent = String(top.score || 0);
+    const topNameEl = document.getElementById("gsShakeTopName");
+    if (topNameEl && topNameEl.textContent !== (top.name || "—")) topNameEl.textContent = top.name || "—";
+    for (let li = 0; li < 5; li += 1) {
+      const laneEl = lanesEl.querySelector('.shake-lane[data-lane="' + li + '"]');
+      if (!laneEl) continue;
+      const cid = lanes[li];
+      if (!cid) {
+        if (laneEl.dataset.cid) {
+          laneEl.dataset.cid = "";
+          laneEl.className = "shake-lane empty";
+          laneEl.innerHTML = "";
+        }
+        continue;
+      }
+      const e = top5.find(function (x) { return x.id === cid; });
+      if (!e) continue;
+      const rankIdx = top5.indexOf(e);
+      const prog = shakeLaneProgress(e.score, maxScore);
+      if (laneEl.dataset.cid !== cid) {
+        // 새로 TOP 5에 들어온 주자 — 현재 위치에서 새로 그려 이어 달리게 한다.
+        laneEl.dataset.cid = cid;
+        laneEl.className = "shake-lane " + (rankIdx === 0 ? "leader" : "");
+        laneEl.innerHTML = shakePlayLaneHtml(e, rankIdx, prog.left, prog.fill);
+      } else {
+        laneEl.classList.toggle("leader", rankIdx === 0);
+        const rankEl = laneEl.querySelector(".shake-lane-rank");
+        if (rankEl && rankEl.textContent !== String(rankIdx + 1)) rankEl.textContent = String(rankIdx + 1);
+        const nameEl = laneEl.querySelector(".shake-lane-name");
+        const nm = (e.demo ? "🤖 " : "") + e.name;
+        if (nameEl && nameEl.textContent !== nm) nameEl.textContent = nm;
+        const numEl = laneEl.querySelector(".sls-num");
+        if (numEl && numEl.textContent !== String(e.score)) numEl.textContent = String(e.score);
+        const shEl = laneEl.querySelector(".shake-lane-shakes");
+        if (shEl && shEl.textContent !== ("🥤 " + e.shakes)) shEl.textContent = "🥤 " + e.shakes;
+        const runnerEl = laneEl.querySelector(".shake-runner");
+        if (runnerEl) {
+          const nl = prog.left.toFixed(2) + "%";
+          if (runnerEl.style.left !== nl) runnerEl.style.left = nl;
+        }
+        const fillEl = laneEl.querySelector(".shake-road-fill");
+        if (fillEl) fillEl.style.width = prog.fill.toFixed(1) + "%";
+      }
+      const prev = shakeStage.prev[cid];
+      if (prev != null && e.score > prev) shakePulseLane(laneEl);
+      shakeStage.prev[cid] = e.score;
+    }
+  }
+
+  function renderShakeStage(st, r, now, timerHtml) {
+    const ended = st.phase === "ended";
+    const sig = st.activeGame + "|" + st.phase + "|" + String(r.startedAt || 0) + "|" + String(r.shakeDifficulty || "중");
+    const hasDom = !!document.getElementById("gsShakeArena");
+    if (sig !== shakeStage.sig || !hasDom) {
+      shakeStage.sig = sig;
+      shakeStage.lanes = [null, null, null, null, null];
+      shakeStage.prev = {};
+      setStageHtml(stageShell(st, r, timerHtml, ended ? shakeEndedBody(st, r, now) : shakePlayingBody(st, r, now)));
+      if (ended) {
+        // 🏁 결승선 돌파 스퍼트 — 시작 위치에서 체크무늬 결승선으로 짧게 질주
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            const runners = document.querySelectorAll("#gsShakeArena .shake-runner.finished");
+            runners.forEach(function (el) { el.style.left = "95%"; });
+          });
+        });
+      }
+    }
+    if (!ended) patchShakePlaying(st, r);
+  }
+
   function renderHostStage() {
     if (!state) return;
     if (lottoRaf) { cancelAnimationFrame(lottoRaf); lottoRaf = 0; lottoCanvasState = null; }
+    if (state.activeGame !== "shake") shakeStage.sig = "";
 
     if (!state.activeGame) {
       setStageHtml(renderWaiting(state));
@@ -2092,57 +2348,8 @@
     }
 
     else if (key === "shake") {
-      timerHtml = defaultTimer();
-      const diff = (r.shakeDifficulty === "하" || r.shakeDifficulty === "상") ? r.shakeDifficulty : "중";
-      const info = shakeDiffInfo(diff);
-      const scores = r.scores || {}, shakes = r.shakes || {}, bad = r.bad || {};
-      const entries = Object.keys(scores).map(function (cid) {
-        const p = (st.players || []).find(function (x) { return x.id === cid; });
-        return { id: cid, name: p ? p.name : "참가자", score: Number(scores[cid]) || 0, shakes: Number(shakes[cid]) || 0, bad: Number(bad[cid]) || 0 };
-      }).sort(function (a, b) { return (b.score - a.score) || (b.shakes - a.shakes); });
-      const top = entries[0] || { score: 0, shakes: 0, bad: 0, name: "—" };
-      const maxScore = Math.max(1, top.score || 0);
-      const ended = st.phase === "ended";
-      // 렌더 시점의 실제 큐로 그려 점수 브로드캐스트로 무대가 다시 그려져도 큐가 깜박이지 않게 한다.
-      const cueNow = ended || st.phase === "countdown" ? null : shakeCueNow(r, now);
-      const cueLabels = {
-        go: ["🟢 지금 흔들어!", "흔들면 +1!"],
-        hold: ["🟡 잠깐 멈춰!", "지금은 0점 — 잠시 쉬어요"],
-        fever: ["⚡ 피버 타임! 2배!", "흔들면 +2!!"],
-        freeze: ["🔴 멈춰! (FREEZE)", "흔들면 −2! 꼭 멈추세요!"],
-      };
-      let heroCue = "idle", heroLabel = "박자 준비…", heroSub = "무대와 폰 화면의 같은 박자에 맞춰!", heroFill = 0;
-      if (ended) { heroLabel = "🏁 종료"; heroSub = "수고하셨습니다!"; }
-      else if (st.phase === "countdown") { heroLabel = diff === "하" ? "🥤 자유롭게 흔드세요!" : "곧 시작! 박자를 맞춰요!"; heroSub = "3 → 2 → 1 → START!"; }
-      else if (diff === "하") {
-        heroCue = "free"; heroLabel = "🥤 자유롭게 흔드세요!"; heroSub = "언제 흔들어도 +1!";
-        const span = Math.max(1, r.endsAt - r.startedAt);
-        heroFill = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100));
-      } else if (cueNow) {
-        heroCue = cueNow.k;
-        const lb = cueLabels[cueNow.k] || ["…", ""];
-        heroLabel = lb[0]; heroSub = lb[1];
-        const span = Math.max(1, cueNow.e - cueNow.s);
-        heroFill = Math.max(0, Math.min(100, ((now - cueNow.s) / span) * 100));
-      }
-      bodyHtml = `<div class="clicker-meta-row"><span class="clicker-diff-tag">🎯 난이도 ${escapeHtml(info.label)}</span><span class="clicker-cap-tag">🥤 흔들기 ${r.duration}초 · 1~5등</span></div>
-        <div class="shake-hero" id="gsShakeHero" data-diff="${diff}" data-cue="${heroCue}">
-          <div class="shake-cue-badge" id="gsShakeCue">${heroLabel}</div>
-          <div class="shake-cue-sub" id="gsShakeCueSub">${heroSub}</div>
-          <div class="shake-beat-bar"><div class="shake-beat-fill" id="gsShakeBeatFill" style="width:${heroFill.toFixed(1)}%"></div></div>
-        </div>
-        <div class="shake-board">
-          <div class="shake-board-head"><span>🏆 실시간 점수 TOP ${Math.min(8, entries.length)}</span><span class="orb-meta">최고 <b>${top.score || 0}</b>점 · ${escapeHtml(top.name || "")}</span></div>
-          <div class="shake-rows">${entries.slice(0, 8).map(function (x, i) {
-            return `<div class="shake-row ${i === 0 ? "top" : ""}">
-              <span class="srk">${i + 1}</span>
-              <span class="srn">${escapeHtml(x.name)}</span>
-              <div class="srt"><div class="srf" style="width:${Math.max(3, Math.round((x.score || 0) / maxScore * 100))}%"></div></div>
-              <span class="srv">${x.score || 0}<small>점</small></span>
-              <span class="srs">🥤${x.shakes || 0}${x.bad ? ` · 🔴${x.bad}` : ""}</span>
-            </div>`;
-          }).join("") || `<div class="empty-note">아직 흔들기 기록이 없어요!</div>`}</div>
-        </div>`;
+      renderShakeStage(st, r, now, defaultTimer());
+      return;
     }
 
     else {
@@ -2523,12 +2730,14 @@
       const subEl = document.getElementById("gsShakeCueSub");
       const fillEl = document.getElementById("gsShakeBeatFill");
       const hero = document.getElementById("gsShakeHero");
+      const arena = document.getElementById("gsShakeArena");
       if (cueEl && fillEl && hero) {
         const now = serverNow();
         if (diff === "하") {
           if (cueEl.textContent !== "🥤 자유롭게 흔드세요!") cueEl.textContent = "🥤 자유롭게 흔드세요!";
           if (subEl && subEl.textContent !== "언제 흔들어도 +1!") subEl.textContent = "언제 흔들어도 +1!";
           hero.dataset.cue = "free";
+          if (arena) arena.dataset.cue = "free";
           const span = Math.max(1, r.endsAt - r.startedAt);
           fillEl.style.width = Math.max(0, Math.min(100, ((now - r.startedAt) / span) * 100)) + "%";
         } else {
@@ -2544,6 +2753,7 @@
             if (cueEl.textContent !== lb[0]) cueEl.textContent = lb[0];
             if (subEl && subEl.textContent !== lb[1]) subEl.textContent = lb[1];
             hero.dataset.cue = cue.k;
+            if (arena) arena.dataset.cue = cue.k;
             const span = Math.max(1, cue.e - cue.s);
             fillEl.style.width = Math.max(0, Math.min(100, ((now - cue.s) / span) * 100)) + "%";
           }
